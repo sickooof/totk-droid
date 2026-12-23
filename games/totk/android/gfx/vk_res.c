@@ -397,7 +397,6 @@ typedef struct vk_img {
     int storage_gone; /* detached shared image still owned by serials or write-back */
     int trace_selected; uint64_t trace_serial, trace_storage; /* populated only by the opt-in copy diagnostic */
     int wbrefs, orphan;   /* write-back pins are separate from actual texture-object references */
-    int storage_gone;     /* detached from address lookup; existing owners still hold this image */
     view_ent *views; int nviews, capviews;
     int gpu_written;
     int arr3d;      /* 3D, created 2D_ARRAY_COMPATIBLE: its slices can be render targets */

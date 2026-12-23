@@ -1179,7 +1179,7 @@ static int back_pool(pool_ent *e) {
     e->fd = fd;
     return 1;
 }
-static void restore_pool_pages(pool_ent *e) {
+static void unback_pool(pool_ent *e) {
     size_t size = e->end - e->base;
     if (e->fd >= 0) {   /* contents back into ordinary shared memory, moved into place in one step */
         void *fresh = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
