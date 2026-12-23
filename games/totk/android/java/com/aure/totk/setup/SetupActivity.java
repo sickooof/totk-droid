@@ -731,31 +731,6 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         }
         super.onStop();
     }
-    /** The visible menu still depends on the paused game. Propagate its importance
-     * across the :setup/default-process boundary; release when the menu leaves. */
-    private void bindVisibleGame() {
-        if (visibleGameConnection != null || !getIntent().getBooleanExtra(EXTRA_GAME_TASK, false)
-                || InstallState.gameState(this).state != GameLock.State.GAME) return;
-        visibleGameConnection = new ServiceConnection() {
-            @Override public void onServiceConnected(ComponentName name, IBinder service) { }
-            @Override public void onServiceDisconnected(ComponentName name) { }
-        };
-        try {
-            if (!bindService(new Intent(this, GameControlService.class), visibleGameConnection,
-                    BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_ADJUST_WITH_ACTIVITY)) unbindVisibleGame();
-        } catch (RuntimeException failed) {
-            unbindVisibleGame();
-            android.util.Log.w("TotkSetup", "Could not bind the visible menu to the paused game", failed);
-        }
-    }
-    private void unbindVisibleGame() {
-        ServiceConnection connection = visibleGameConnection;
-        visibleGameConnection = null;
-        if (connection != null) {
-            try { unbindService(connection); }
-            catch (IllegalArgumentException gone) { /* already disconnected */ }
-        }
-    }
     /** A card mounted, unmounted or removed while the menu is visible: the screens that show where the game data is
      * (Home's missing-card state and Start game, Game data, the storage choices) are rebuilt from the new state. */
     private final StorageManager.StorageVolumeCallback volumeChanged = new StorageManager.StorageVolumeCallback() {
