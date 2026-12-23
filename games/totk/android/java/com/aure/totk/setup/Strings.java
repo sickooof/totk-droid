@@ -751,7 +751,7 @@ final class Strings {
     static final String ROLE_KEYS = "Keys";
     static final String ROLE_KEYS_HINT = "prod.keys from your console";
     static final String PICK_FILES = "Choose files", PICK_FILE = "Choose a file", PICK_FOLDER = "Choose a folder";
-    static final String PICK_OR_FOLDER = "or a whole folder (X)", PICK_OR_FILES = "or pick the three files (X)";
+    static final String PICK_OR_FOLDER = "or another folder (press X or tap here)", PICK_OR_FILES = "or pick the three files (press X or tap here)";
     static final String NOT_PICKED = "Not chosen";
     static final String CHECKING = "Checking…";
     static final String PICKED = "Chosen";

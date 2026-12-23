@@ -2953,6 +2953,8 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             String role = roles[i];
             Widgets.Card card = new Widgets.Card(this, roleIcon(role), roleName(role), roleHint(role), v -> pick(role, primaryFolder(role)));
             card.setTag("pick:" + role);
+            card.detail.setFocusable(false);
+            card.detail.setOnClickListener(v -> pick(role, multi(role) ? !primaryFolder(role) : primaryFolder(role)));
             card.stateWidth(420);
             card.setOnFocusChangeListener((v, has) -> { if (otherPrompt != null && has) otherPrompt.setVisibility(multi(role) ? View.VISIBLE : View.INVISIBLE); });
             slotCards.put(role, card);
@@ -3018,6 +3020,12 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     }
 
     /** Cards and the Install action from the latest NativeSetup.inspect answer. */
+    private static void tapHint(Widgets.Card card) {
+        card.detail.setPaintFlags(card.detail.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+        float tapSize = card.detail.getTextSize() * 1.5f;
+        card.detail.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, tapSize);
+        card.detail.setPadding(0, (int) (tapSize * 0.35f), 0, (int) (tapSize * 0.35f));
+    }
     private void updateFiles() {
         if (screen != Screen.FILES || installAction == null) return;
         InstallState install = InstallState.read(this);
@@ -3028,11 +3036,18 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         boolean problems = false;
         for (String role : inputs.roles()) {
             Widgets.Card card = slotCards.get(role);
+            if (card != null) {
+                if (card.detail.getTag() == null) card.detail.setTag(Float.valueOf(card.detail.getTextSize()));
+                card.detail.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, (Float) card.detail.getTag());
+                card.detail.setPadding(0, 0, 0, 0);
+                card.detail.setPaintFlags(card.detail.getPaintFlags() & ~android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+            }
             if (card == null) continue;
             if (inputs.get(role).isEmpty()) {
                 boolean folder = primaryFolder(role);
                 card.state(multi(role) ? (folder ? Strings.PICK_FOLDER : Strings.PICK_FILES) : Strings.PICK_FILE, Theme.TEXT2,
                         multi(role) ? (folder ? Strings.PICK_OR_FILES : Strings.PICK_OR_FOLDER) : null);
+                if (multi(role)) tapHint(card);
                 continue;
             }
             String picked = summary(role);
@@ -3045,8 +3060,8 @@ public final class SetupActivity extends Activity implements SetupService.Listen
                 if (!item.optBoolean("ok")) problem = item.isNull("problem") ? Strings.FAILED : item.optString("problem");
                 else if (what == null) what = item.isNull("what") ? Strings.LOOKS_GOOD : item.optString("what");
             }
-            if (lostRoles(role)) { card.state(Strings.CANT_OPEN, Theme.WARN, picked); problems = true; }
-            else if (problem != null) { card.state(problem, Theme.WARN, picked); problems = true; }
+            if (lostRoles(role)) { card.state(Strings.CANT_OPEN, Theme.WARN, multi(role) ? (primaryFolder(role) ? Strings.PICK_OR_FILES : Strings.PICK_OR_FOLDER) : picked); if (multi(role)) tapHint(card); problems = true; }
+            else if (problem != null) { card.state(problem, Theme.WARN, multi(role) ? (primaryFolder(role) ? Strings.PICK_OR_FILES : Strings.PICK_OR_FOLDER) : picked); if (multi(role)) tapHint(card); problems = true; }
             else if (what != null) card.state("✓ " + what, Theme.ZONAI, picked);
             else card.state(Strings.PICKED, Theme.AMBER, picked);
         }

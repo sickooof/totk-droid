@@ -67,6 +67,7 @@
 #include "adreno_gmem.h"
 #include "android_exit_notice_jni.h"
 #include "overlay_chord.h"
+#include "touch_input_android.h"
 #include "mod_runtime.h"
 #include "mod_launch.h"
 int totk_host_main(int argc, char **argv);
@@ -2124,6 +2125,7 @@ void runtime_gamepad_read(RuntimeGamepadState *out) {
     out->buttons = g_keys | g_hat | g_trig | g_edges; g_edges = 0;   /* a press shorter than one read still reaches the game */
     out->lx = g_axes[0]; out->ly = g_axes[1]; out->rx = g_axes[2]; out->ry = g_axes[3];
     out->connected = g_pad_seen;
+    touch_merge(out);
     pthread_mutex_unlock(&g_pad_mu);
 }
 int runtime_front_request_close(void) {

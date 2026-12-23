@@ -51,14 +51,26 @@ static inline vk_ui_aspect vk_ui_aspect_draw(float shown, const vk_canvas_image 
 
 static inline int vk_ui_aspect_on(const vk_ui_aspect *a) { return a->sx != 1 || a->sy != 1; }
 
+extern int runtime_ui_anchor;
+/* touchmod: anchor for a horizontal span: the canvas centre (as before); with edge anchoring the nearer edge for spans in
+   the outer thirds; < 0 = a span over 60% of the canvas width stays unscaled. */
+static inline float vk_ui_anchor_x(const vk_ui_aspect *a, float lo, float hi) {
+    float W = a->cx * 2;
+    if (!runtime_ui_anchor || a->sx >= 1 || W <= 0) return a->cx;
+    if (hi - lo > W * 0.6f) return -1;
+    float mid = (lo + hi) * 0.5f;
+    return mid < W / 3 ? 0 : mid > W * 2 / 3 ? W : a->cx;
+}
 /* A guest viewport (x, y, w, h; any sign of h) scaled about the canvas centre. */
 static inline void vk_ui_aspect_viewport(const vk_ui_aspect *a, float *x, float *y, float *w, float *h) {
-    *x = a->cx + (*x - a->cx) * a->sx; *w *= a->sx;
+    float lo = *w < 0 ? *x + *w : *x, hi = *w < 0 ? *x : *x + *w, ax = vk_ui_anchor_x(a, lo, hi);
+    if (ax >= 0) { *x = ax + (*x - ax) * a->sx; *w *= a->sx; }
     *y = a->cy + (*y - a->cy) * a->sy; *h *= a->sy;
 }
 
 /* A guest scissor [x0, x1) x [y0, y1) scaled the same way, rounded outwards so no scaled UI pixel is cut. */
 static inline void vk_ui_aspect_rect(const vk_ui_aspect *a, int32_t *x0, int32_t *y0, int32_t *x1, int32_t *y1) {
-    *x0 = (int32_t)floorf(a->cx + (*x0 - a->cx) * a->sx); *x1 = (int32_t)ceilf(a->cx + (*x1 - a->cx) * a->sx);
+    float ax = vk_ui_anchor_x(a, (float)*x0, (float)*x1);
+    if (ax >= 0) { *x0 = (int32_t)floorf(ax + (*x0 - ax) * a->sx); *x1 = (int32_t)ceilf(ax + (*x1 - ax) * a->sx); }
     *y0 = (int32_t)floorf(a->cy + (*y0 - a->cy) * a->sy); *y1 = (int32_t)ceilf(a->cy + (*y1 - a->cy) * a->sy);
 }

@@ -129,7 +129,7 @@ void vk_post_init(void) {
 #endif
     const char *framegen=getenv("TOTK_FRAMEGEN");
     vk_canvas_init(P.native_ui,framegen && (!strcmp(framegen,"1") || !strcmp(framegen,"interp") || !strcmp(framegen,"hybrid") || !strcmp(framegen,"locked") || !strcmp(framegen,"adaptive")),
-        vk_ui_aspect_tracks(vk_ui_aspect_requested(getenv("TOTK_ASPECT"))));
+        1);
 #ifndef TOTK_GAME_V143
     if (P.native_ui) DIE("TOTK_NATIVE_UI=1 requires game version 1.4.3 (TOTK_GAME_V143)");
 #endif

@@ -53,6 +53,13 @@ int runtime_aspect_toggle(void) {
     return 1;
 }
 
+int runtime_ui_anchor = 0;   /* touchmod: 0 = HUD scaled about the canvas centre, 1 = about the nearer screen edge */
+void runtime_aspect_set(float ratio) {   /* touchmod: live ratio from the overlay; 0 or 16:9 = the game's own */
+    if (!g_aspect_slot) return;
+    if (!(ratio >= 0.5f && ratio <= 8.0f) || (ratio > 1.7770f && ratio < 1.7785f)) ratio = 0;
+    uint32_t bits; memcpy(&bits, &ratio, 4);
+    atomic_store(g_aspect_slot, bits);
+}
 static inline uint32_t aspect_branch(uint64_t from, uint64_t to) {
     int64_t d = (int64_t)to - (int64_t)from;
     if ((d & 3) || d < -(1 << 27) || d >= (1 << 27)) runtime_fail("aspect patch: branch out of range");

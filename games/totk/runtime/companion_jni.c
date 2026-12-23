@@ -32,6 +32,12 @@
 #include <string.h>
 #include <time.h>
 void runtime_android_present_transform_hint(uint64_t epoch, int hint);
+void Java_com_aure_totk_touch_TouchNative_nativeSet(JNIEnv *env, jclass cls, jlong buttons, jint lx, jint ly, jint rx, jint ry);
+void Java_com_aure_totk_touch_TouchNative_nativeAim(JNIEnv *env, jclass cls, jfloat sx, jfloat sy, jfloat dt);
+void Java_com_aure_totk_touch_TouchNative_nativeAspect(JNIEnv *env, jclass cls, jfloat ratio);
+void Java_com_aure_totk_touch_TouchNative_nativeAnchor(JNIEnv *env, jclass cls, jint mode);
+void Java_com_aure_totk_touch_TouchNative_nativeDirectAim(JNIEnv *env, jclass cls, jfloat yaw, jfloat pitch);
+
 static void JNICALL native_present_transform_hint(JNIEnv *env, jclass cls, jlong epoch, jint hint) {
     (void)env; (void)cls;
     runtime_android_present_transform_hint((uint64_t)epoch,hint);
@@ -243,5 +249,20 @@ __attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM *vm, void *reserve
             (*env)->ExceptionClear(env); fprintf(stderr,"[present-prerotate] RegisterNatives failed\n");
         }
     } else (*env)->ExceptionClear(env); /* NativeActivity-only APK: optional Java hint unavailable. */
+    {   /* touchmod: the overlay's natives, registered by hand like the others */
+        jclass tc = (*env)->FindClass(env, "com/aure/totk/touch/TouchNative");
+        if (tc) {
+            static const JNINativeMethod touch_methods[] = {
+                {"nativeSet", "(JIIII)V", (void *)Java_com_aure_totk_touch_TouchNative_nativeSet},
+                {"nativeAim", "(FFF)V", (void *)Java_com_aure_totk_touch_TouchNative_nativeAim},
+                {"nativeAspect", "(F)V", (void *)Java_com_aure_totk_touch_TouchNative_nativeAspect},
+                {"nativeAnchor", "(I)V", (void *)Java_com_aure_totk_touch_TouchNative_nativeAnchor},
+                {"nativeDirectAim", "(FF)V", (void *)Java_com_aure_totk_touch_TouchNative_nativeDirectAim},
+            };
+            if ((*env)->RegisterNatives(env, tc, touch_methods, sizeof touch_methods / sizeof *touch_methods)) {
+                (*env)->ExceptionClear(env); fprintf(stderr, "[touch] RegisterNatives failed\n");
+            }
+        } else { (*env)->ExceptionClear(env); fprintf(stderr, "[touch] TouchNative class not found\n"); }
+    }
     return JNI_VERSION_1_6;
 }

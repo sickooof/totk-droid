@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
  * SetupActivity (process ":setup") starts it once install.json is playable; the game process never loads the setup library. */
 public final class TotkActivity extends NativeActivity {
     private PresentationController companion;
+    private com.aure.totk.touch.TouchOverlay touch;
     private BootProgress bootProgress;
     /** Copies the saves to the player's save folder after each in-game save (null when no folder is set). */
     private SaveMirror.Watcher saves;
@@ -200,6 +201,7 @@ public final class TotkActivity extends NativeActivity {
     @Override protected void onCreate(Bundle state) {
         ExitNotice.attach(this);
         super.onCreate(state);
+        touch = new com.aure.totk.touch.TouchOverlay(this);
         registerGameMenuBack();
         // NativeActivity synchronously loads totk.env in ANativeActivity_onCreate.
         // Query only after super, before constructing a controller or display listener.
@@ -301,6 +303,7 @@ public final class TotkActivity extends NativeActivity {
     }
     @Override protected void onResume() {
         super.onResume();
+        if (touch != null) touch.resume();
         resumed = true;
         gameMenuOpen = false;
         if (displaySleep != null) displaySleep.refresh();
@@ -346,6 +349,7 @@ public final class TotkActivity extends NativeActivity {
         }
     }
     @Override protected void onPause() {
+        if (touch != null) touch.pause();
         resumed = false;
         bootProgress.pause();
         applyFrameRateHint();
@@ -361,6 +365,7 @@ public final class TotkActivity extends NativeActivity {
         super.onStop();
     }
     @Override protected void onDestroy() {
+        if (touch != null) { touch.close(); touch = null; }
         if (displaySleep != null) { displaySleep.close(); displaySleep = null; }
         exitNotice.pause();
         bootProgress.pause();
