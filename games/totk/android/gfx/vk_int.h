@@ -138,7 +138,7 @@ uint64_t vk_game_submit_serial(void);    /* walking thread only; GPU chunks do n
     X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdCopyImage) X(vkCmdBlitImage) \
     X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) X(vkCmdClearAttachments) \
     X(vkCmdPushConstants) X(vkCmdBeginRendering) X(vkCmdEndRendering) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) \
-    X(vkCmdBindVertexBuffers2) X(vkCmdBindIndexBuffer) X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCmdDispatch) \
+    X(vkCmdBindVertexBuffers2) X(vkCmdBindIndexBuffer) X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCmdDrawIndexedIndirect) X(vkCmdDispatch) \
     X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetDepthBias) X(vkCmdSetBlendConstants) \
     X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) \
     X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetPrimitiveTopology) X(vkCmdSetDepthTestEnable) \
@@ -156,6 +156,7 @@ typedef struct {
     int has_pipeline_statistics;   /* pipelineStatisticsQuery, already enabled with supported core features */
     int has_host_query_reset;   /* hostQueryReset, for fence-owned profiling pools shared by pre/main buffers */
     int has_custom_border, has_null_descriptor, has_index_u8, has_depth_clip_control, has_eds3, has_divisor, has_bc;
+    int has_indirect_first_instance;
     int has_geometry, has_layer_output, has_logic_op, has_dual_src;
     int has_image_read_without_format, has_image_write_without_format;
     int has_cache_control;   /* pipelineCreationCacheControl: a pipeline can be asked of the pipeline cache alone (vk_draw.c pipe_get) */
@@ -233,6 +234,7 @@ void vk_res_buffer_released(VkBuffer buffer);
 
 /* Which pool buffer holds [addr, addr + len): 1 with the buffer and offset (nvn_vk.c). */
 int vk_resolve(uint64_t addr, uint64_t len, VkBuffer *buf, uint64_t *off);
+uint64_t vk_pool_mapping_generation(void);
 void vk_ub_touch(uint64_t addr, uint64_t n);   /* a non-uniform GPU access of [addr, +n): logged uniform updates there reach memory first */
 void vk_ub_flush(void);
 void vk_gpu_write(uint64_t addr, uint64_t n);   /* the GPU writes [addr, +n) in this submission: no uniform snapshot of it (now or while in flight) */
@@ -393,6 +395,9 @@ void vk_cpu_step(void);            /* the GPU finishes everything recorded so fa
 void vk_gpu_idle(void);            /* everything handed to the queue is done */
 /* transient host-visible memory of the current submission (staging, driver banks, support buffer): pointer + buffer/offset */
 void *vk_transient(size_t size, size_t align, VkBuffer *buf, VkDeviceSize *off);
+/* Upload bytes consumed by the current slot's commands. The caller retains
+   no CPU pointer or buffer reference after recording the texture copy. */
+void *vk_texture_staging(size_t size, VkBuffer *buf, VkDeviceSize *off);
 /* a descriptor set for the current submission */
 VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout);
 /* a full memory barrier between whatever came before and after, in the main command buffer (outside rendering) */
@@ -579,8 +584,11 @@ void vk_wb_test_history(const tex_t *t, uint64_t v[2]); /* storage landings and 
 uint64_t vk_wb_test_invalidates(void);
 void vk_wb_test_sync(uint64_t v[7]); /* preflight lookups/hits, drains, owner calls, seals, WB submissions, peak wall ns */
 void vk_wb_test_sweep(uint64_t v[6]); /* interval/peak WB-sweep ns, max bytes/chunks, budget yields, sweep calls */
+void vk_wb_test_queue(uint64_t v[6]); /* unstaged skips, hull rebuilds, staged count, hull low/high, seal skips */
 void vk_wb_test_tile(const tex_t *t, uint64_t v[6]); /* last GPU/landed version, write sub/serial, invalidates/stale entries */
 void vk_wb_test_fresh(uint64_t v[3]); /* landed before base quiet, bytes, relevant copy-fence wait ns */
+void vk_wb_test_invalidate_batches(uint64_t v[3]); /* nonempty batches, heap allocations, largest batch */
+void vk_wb_test_copy_regions(uint64_t v[2]); /* Vulkan copy commands and image regions */
 uint64_t vk_wb_test_inflight(void); /* exact preflight matches on a synchronous owner's borrowed landing list */
 void vk_res_mem(uint64_t v[8]); /* resource memory summary (also read by the present statistics) */
 void vk_draw_test_split_counts(uint64_t out[5]); /* splits, reopened parts, refused passes, depth touches, LRZ refusals */
@@ -589,7 +597,14 @@ void vk_draw_test_feedback_counts(uint64_t out[2]); /* TOTK_VK_FEEDBACK_CUT samp
 #endif
 void vk_res_stats(void);   /* rendered / copied / cleared by the GPU: never re-uploaded from guest memory */
 void vk_upload_threads_init(void);         /* launch-time TOTK_VK_UPLOAD_THREADS, before any upload */
+extern int vk_upload_partial_on;            /* launch-time tracked reuploads */
+uint64_t vk_upload_guest_revision(uint64_t address, uint64_t size, uint64_t previous, int *unchanged);
+void vk_upload_guest_landed(uint64_t address, uint64_t size);
 void vk_upload_report(uint64_t frame);     /* every 300 presents: uploads, their wall time and parallel deswizzles */
+#ifdef TOTK_VK_TESTS
+void vk_upload_test_preparation(uint64_t out[3]); /* heap plans, omitted initial barriers, coalesced regions */
+void vk_upload_test_partial(uint64_t out[3]); /* staged bytes, filtered uploads, bytes avoided */
+#endif
 void vk_texel_stats(uint64_t frame); /* opt-in CPU texel access counters, per 300 frames */
 /* the texture registered at a texture-pool id (vk_reg), resolved to its Vulkan view; NULL for an empty slot */
 VkImageView vk_tex_by_id(int tid, int *target_out, vk_tex **x_out);

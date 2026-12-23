@@ -122,6 +122,8 @@ static const struct fake_jni jni = {
 };
 '''
         source += section(frontend, 'static jmethodID surface_parent_method(',
+                          '/* The activity stays live until on_destroy')
+        source += section(frontend, 'static void frame_rate_hint_update(',
                           '/* Optional Java32 root hint listener')
         source += r'''
 static void settings(const char *on, const char *hz) {
@@ -181,7 +183,7 @@ int main(void) {
     }
     settings("0", "120"); assert(!totk_perf_rate_request() && !totk_perf_rate());
     settings("true", "120"); assert(!totk_perf_rate_request() && !totk_perf_rate());
-    const char *off[] = {NULL, "", "0"};
+    const char *off[] = {"", "0"};
     for (size_t i = 0; i < sizeof off / sizeof *off; i++) {
         settings("1", off[i]); assert(!totk_perf_rate_request());
         for (int fg = 0; fg <= 1; fg++) for (int lat = 0; lat <= 1; lat++) {

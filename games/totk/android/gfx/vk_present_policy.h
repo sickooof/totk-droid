@@ -79,9 +79,11 @@ static inline uint32_t vk_present_shown_width(uint32_t w, uint32_t h, float aspe
     return shown >= 1 && shown < 65536 ? (uint32_t)shown : w;
 }
 /* The centred destination of a w x h source shown at aspect (above) in an ow x oh output, as large as fits. */
-static inline vk_present_rect vk_present_fit_shown(uint32_t w, uint32_t h, float aspect, uint32_t ow, uint32_t oh) {
+static inline vk_present_rect vk_present_fit_shown(uint32_t w, uint32_t h, float aspect, uint32_t ow, uint32_t oh,
+        int stretch) {
     uint32_t sw = vk_present_shown_width(w, h, aspect);
     if (!sw || !h || !ow || !oh) return (vk_present_rect){0};
+    if (stretch) return (vk_present_rect){0, 0, ow, oh};
     double sc = (double)ow / sw < (double)oh / h ? (double)ow / sw : (double)oh / h;
     int32_t dw = (int32_t)(sw * sc + 0.5), dh = (int32_t)(h * sc + 0.5);
     return (vk_present_rect){((int32_t)ow - dw) / 2, ((int32_t)oh - dh) / 2, (uint32_t)dw, (uint32_t)dh};

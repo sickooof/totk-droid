@@ -8,7 +8,7 @@ void nvn_dirty_add_range(const void *mem, size_t size);           // 登记一�
 void nvn_dirty_stat(int *live, int *peak, int *cap);                // 在册的内存池数、峰值、跟踪表容量（内存读数行用） | number of registered memory pools, peak, tracking table capacity (for the memory readout line)
 void nvn_dirty_remove_range(const void *mem);                     // 池销毁：受保护页还原可写并标失效 | Pool destruction: restore protected pages to writable and mark invalid
 int nvn_dirty_tracked(const void *addr, size_t len);
-void nvn_dirty_protect(const void *addr, size_t len);              // 覆盖页设只读 | Set the covered pages read-only
+int nvn_dirty_protect(const void *addr, size_t len);               // Set the covered pages read-only; true if fully tracked and armed
 void nvn_dirty_protect_exact(const void *addr, size_t len);   // TOTK: page by page even with protection units (renderings waiting for write-back)
 /* Storage-wide exact watch for a GPU rendering. The first CPU fault/pre-write cancels the whole watch without
    publishing/waiting any WB GPU ticket; independent real buffer-reader guards retain their normal safety waits.
@@ -20,6 +20,7 @@ int nvn_dirty_wb_written(const void *watch);
 uintptr_t nvn_dirty_wb_cpu_address(const void *watch); /* first observed CPU fault/pre-write address; 0 if unavailable */
 void nvn_dirty_wb_unwatch(void *watch);
 void nvn_dirty_wb_stats(uint64_t *faults, uint64_t *preps); /* cumulative storage-wide CPU fault/pre-write disarms */
+uint64_t nvn_dirty_wb_write_revision(void); /* advances as a pending write claims a live write-back watch */
 /* Vulkan lag guard: enable before pool registration; guard a read until its explicit GPU ticket completes.
    Completion publication is independent of CPU post-op delivery. Fault/pre-write waits use no locks or Vulkan calls.
    Protection is sticky per dirty unit: an already read-only unit only raises its newest ticket; duplicates do no gate

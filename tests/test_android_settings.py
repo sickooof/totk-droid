@@ -18,7 +18,7 @@ ALLOWED = {'TOTK_FPS60', 'TOTK_GPU_TIME', 'TOTK_FRAMEGEN', 'TOTK_REALTIME', 'TOT
            'DM_PRESENT_INTERVAL', 'TOTK_PRESENT_SLOTS', 'TOTK_VK_PRESENT', 'TOTK_ACQUIRE_SLACK', 'TOTK_ACQUIRE_CLOCK',
            'TOTK_PACE', 'TOTK_ASYNC_REPLAY', 'TOTK_RENDER_RES', 'TOTK_POST_SCALE', 'TOTK_POST_SHARPNESS',
            'TOTK_POST_SGSR_SHARPNESS', 'TOTK_FXAA', 'TOTK_POST_AA', 'TOTK_SHADOW_RES', 'TOTK_OPERATION_MODE',
-           'TOTK_NATIVE_UI', 'TOTK_OVERLAY', 'TOTK_OVERLAY_POS', 'TOTK_COMPANION', 'TOTK_FACE_BUTTONS',
+           'TOTK_NATIVE_UI', 'TOTK_ASPECT', 'TOTK_PRESENT_STRETCH', 'TOTK_OVERLAY', 'TOTK_OVERLAY_POS', 'TOTK_COMPANION', 'TOTK_FACE_BUTTONS',
            'TOTK_AUDIO_PREFILL_MS', 'TOTK_LOCALE', 'TOTK_LANG', 'TOTK_DATA_DIR', 'TOTK_RUMBLE', 'TOTK_RUMBLE_GAIN', 'TOTK_GYRO',
            'TOTK_AUTOLOAD', 'TOTK_VK_SPLIT_PASS_DRAWS', 'TOTK_ADPF_GPU', 'TOTK_FPS60_HYSTERESIS',
            'TOTK_UNCAPPED', 'TOTK_UNCAPPED_HZ', 'TOTK_UNCAPPED_INTERVAL', 'TOTK_UNCAPPED_DISPLAY_LOCK',
@@ -229,6 +229,16 @@ class SettingsTests(unittest.TestCase):
         # Extraction refuses split passes, so neither hint is useful with frame generation; keep that env minimal.
         self.assertEqual(self.env(frame_gen='on', gpu_feed='on'), self.env(frame_gen='on', gpu_feed='off'))
         self.assertEqual(self.env(gpu_feed='invalid'), self.env(gpu_feed='off'))
+
+    def test_low_memory_is_independent_of_graphics_preset(self):
+        off = self.env(render_res='960x540')
+        on = self.env(render_res='960x540', low_memory='on')
+        self.assertIn('TOTK_LOW_MEMORY=1', on)
+        self.assertEqual([line for line in on if line != 'TOTK_LOW_MEMORY=1'], off)
+        self.assertEqual(self.env(render_res='960x540', low_memory='invalid'), off)
+        values = self.values(self.run_probe('apply balanced low_memory=on')[0])
+        self.assertEqual(values['low_memory'], 'on')
+        self.assertEqual(self.run_probe('preset ' + ' '.join(f'{k}={v}' for k, v in values.items())), ['balanced'])
 
     def test_preset_env_bytes(self):
         for preset, before in LEGACY_PRESET_ENV.items():

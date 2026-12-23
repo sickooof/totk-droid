@@ -2049,6 +2049,69 @@ static int settled_child(int disabled) {
         disabled ? "off" : "on", quiet, checks, fails);
     return fails != 0;
 }
+static int detached_write_back_checks(void) {
+    extern void vk_res_test_pool_images(uint64_t stats[3]);
+    unsetenv("TOTK_VK_WRITEBACK"); unsetenv("TOTK_VK_OFF");
+    setenv("TOTK_VK_SETTLED_WB_SUBS", "4", 1);
+    enum { POOL_BYTES = 256 * 1024 };
+    uint8_t *memory = mmap(NULL, POOL_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (memory == MAP_FAILED) DIE("detached writer memory");
+    pool_t pool = {.mem = memory, .size = POOL_BYTES,
+                   .flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED};
+    tex_t t = {.d = {.target = NVN_TEXTURE_TARGET_2D, .format = 0xd, .width = 128, .height = 128,
+                     .depth = 1, .levels = 1}, .mem = memory, .pool = &pool, .serial = 73000};
+    nvn_tex_layout(&t.d, &t.L);
+    mtl_init(); mtl_pool_add(memory, POOL_BYTES); nvn_dirty_add_range(memory, POOL_BYTES);
+    memset(memory, 0x39, POOL_BYTES);
+    settled_render(&t);
+    CHECK(mtl_wait(run(), 5000000000ull), "the producer for the shared, CPU-backed image completes");
+    settled_idle(3);
+    VkEvent gate;
+    VkEventCreateInfo ci = {VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
+    VKCHECK(vkCreateEvent(V.dev, &ci, NULL, &gate));
+    mtl_sub_begin();
+    vk_tex *old = vk_tex_get(&t);
+    CHECK(old, "old serial retains its shared image");
+    if (!old) return 1;
+    vkCmdWaitEvents(vk_cb(), 1, &gate, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    0, NULL, 0, NULL, 0, NULL);
+    uint64_t ticket = mtl_sub_commit();
+    uint64_t wb[7], stats[3], resources[8], queue[6];
+    vk_wb_test_stats(wb); vk_res_mem(resources);
+    CHECK(wb[2] == 1 && wb[5] && resources[4] == 1 && !mtl_wait(ticket, 0),
+          "a real gated staging copy pins the shared image");
+    vk_wb_test_queue(queue);
+    CHECK(queue[2] == 1, "the pending copy counts as one staged queue entry");
+    /* Exercise the lifetime notifications without destroying the physically
+       registered guest buffer, which itself must wait for submitted work. */
+    vk_wb_range_gone((uintptr_t)memory, (uintptr_t)memory + POOL_BYTES);
+    vk_tex_pool_gone((uintptr_t)memory, (uintptr_t)memory + POOL_BYTES);
+    vk_rec_lock();
+    vk_tex_mark_gpu_written(old);
+    vk_rec_unlock();
+    vk_wb_test_stats(wb);
+    CHECK(wb[2] == 1, "a write on a detached serial cannot re-arm guest stores");
+    mtl_tex_release(&t);
+    vk_res_test_pool_images(stats); vk_res_mem(resources);
+    CHECK(stats[0] == 1 && !stats[1] && !resources[4] && resources[7],
+          "the retired storage is unreachable by new serials while the copy still holds it");
+    VKCHECK(vkSetEvent(V.dev, gate));
+    CHECK(mtl_wait(ticket, 5000000000ull), "the cancelled copy completes");
+    settled_idle(3);
+    vk_wb_test_stats(wb); vk_res_test_pool_images(stats); vk_res_mem(resources);
+    CHECK(!wb[0] && !wb[2] && !wb[5] && stats[1] == 1 && stats[2] && !resources[7],
+          "completion drops the pin, staging and image without landing bytes");
+    vk_wb_test_queue(queue);
+    CHECK(!queue[2], "a cancelled copy leaves the staged queue after its fence");
+    size_t changed = 0;
+    for (size_t i = 0; i < t.L.size; i++) changed += memory[i] != 0x39;
+    CHECK(!changed, "the old GPU result does not write into the guest range");
+    vkDestroyEvent(V.dev, gate, NULL);
+    nvn_dirty_remove_range(memory); mtl_pool_del(memory); munmap(memory, POOL_BYTES);
+    printf("%s: detached write-back %d checks, %d failed\n", fails ? "FAILED" : "ok", checks, fails);
+    return fails != 0;
+}
+
 static int settled_learning(void) {
     enum { POOL_BYTES = 32 << 20, TILES = 64, STRIDE = 0x60000, PERIOD = 100, ROUNDS = 40 };
     unsetenv("TOTK_VK_WRITEBACK"); unsetenv("TOTK_VK_OFF"); unsetenv("TOTK_VK_SETTLED_WB_SUBS");
@@ -2219,9 +2282,11 @@ static int settled_cpu_writes(void) {
     CHECK(provenance && !nvn_dirty_wb_written(provenance) && !nvn_dirty_wb_cpu_address(provenance) &&
         !nvn_dirty_since(early + 128, 256, own_stamp),
         "our landing token/store/restoration publishes no CPU write address or dirty generation");
+    uint64_t watched_revision = nvn_dirty_wb_write_revision();
     lag_guest_store(early + 129, 0x58);
     CHECK(nvn_dirty_wb_written(provenance) && nvn_dirty_wb_cpu_address(provenance) == (uintptr_t)early + 129,
         "a genuine direct CPU write records its exact byte inside the watched range");
+    CHECK(nvn_dirty_wb_write_revision() > watched_revision, "CPU ownership revokes the recorder's quiet hint");
     nvn_dirty_wb_unwatch(provenance);
     provenance = nvn_dirty_wb_watch(early + 128, 256, nvn_dirty_now());
     lag_guest_store(early + 400, 0x59);
@@ -2232,6 +2297,12 @@ static int settled_cpu_writes(void) {
         target.serial++; settled_render(&target);
         CHECK(mtl_wait(run(), 5000000000ull), "CPU-write cycle %u GPU re-arm completes", cycle);
         mtl_tex_release(&target);
+        uint64_t queue_before[6], queue_after[6];
+        vk_wb_test_queue(queue_before);
+        settled_idle(1);
+        vk_wb_test_queue(queue_after);
+        CHECK(queue_after[5] == queue_before[5] + 1,
+            "cycle %u skips the scan before the CPU write and learned deadline", cycle);
         uint64_t faults0, preps0, wb0, wbp0, waits0, host0, ns0;
         nvn_dirty_stats(&faults0, &preps0); nvn_dirty_wb_stats(&wb0, &wbp0);
         nvn_dirty_lag_stats(&waits0, &host0, &ns0);
@@ -2398,8 +2469,11 @@ static int settled_budget(void) {
     }
     vk_wb_stats(); nvn_dirty_remove_range(memory); mtl_pool_del(memory); settled_idle(2);
     uint64_t ownership[5], resources[8]; vk_wb_test_memory(ownership); vk_res_mem(resources);
-    CHECK(!ownership[0] && !ownership[1] && !ownership[2] && !ownership[3] && resources[0] && !resources[7],
-        "finalization releases records/history/pins/images while empty blocks remain reusable");
+    const char *trim = getenv("TOTK_VK_IMAGE_FREE_EMPTY");
+    int free_empty = trim && !strcmp(trim, "1");
+    CHECK(!ownership[0] && !ownership[1] && !ownership[2] && !ownership[3] && !resources[7],
+        "finalization releases records/history/pins and occupied image bytes");
+    CHECK((resources[0] == 0) == free_empty, "empty blocks follow the selected retention policy");
     free(expected); free(snapshot); munmap(memory, POOL_BYTES);
     printf("%s: settled budget %d checks, %d failed; 1-MiB/2-ms cooperative sweeps, partial CPU/GPU/pool cancellation, complete invalidate\n",
         fails ? "FAILED" : "ok", checks, fails);
@@ -2995,17 +3069,75 @@ static int nativeui_geometry(void) {
     return fails ? 1 : 0;
 #endif
 }
+static int descriptor_idle_trim(int enabled) {
+    enum { SLOTS = 8, WINDOW = SLOTS * VK_DESC_IDLE_GENERATIONS };
+    mtl_init();
+    CHECK(vk_desc_trim_idle() == enabled, "descriptor idle launch mode");
+    CHECK(vk_record_test_descriptor_idle(enabled), "recorder preserves a busy window, trims a quiet window and regrows");
+    VkDescriptorSetLayoutBinding binding = {.binding = 0, .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT};
+    VkDescriptorSetLayoutCreateInfo ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = 1, .pBindings = &binding};
+    VkDescriptorSetLayout layout;
+    VKCHECK(vkCreateDescriptorSetLayout(V.dev, &ci, NULL, &layout));
+
+    mtl_sub_begin();
+    for (unsigned i = 0; i <= 2 * VK_DESC_PRIMARY_POOL_SETS; i++) (void)vk_alloc_set(layout);
+    CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "primary burst retires");
+    uint64_t retained[4], before[8] = {0}, after[8];
+    vk_record_test_descriptor_retained(retained);
+    CHECK(retained[1] == 3, "primary burst uses three pools");
+    for (unsigned i = 0; i < 2 * WINDOW; i++) {
+        mtl_sub_begin();
+        (void)vk_cb();
+        if (i != WINDOW - 1) (void)vk_alloc_set(layout);
+        CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "primary quiet submission %u retires", i);
+        if (i == WINDOW - 1) {
+            vk_record_test_descriptor_retained(retained);
+            CHECK(retained[1] == SLOTS + 2, "busy window keeps the burst pools");
+            vk_record_test_descriptors(before);
+        }
+    }
+    vk_record_test_descriptor_retained(retained);
+    vk_record_test_descriptors(after);
+    uint64_t resets = after[2] - before[2];
+    CHECK(retained[1] == (enabled ? SLOTS : SLOTS + 2), "primary quiet window retention");
+    CHECK(resets == (enabled ? WINDOW - 1 : (SLOTS + 2) * VK_DESC_IDLE_GENERATIONS), "primary quiet window resets");
+    printf("descriptor-idle primary: retained=%llu quiet-resets=%llu\n",
+        (unsigned long long)retained[1], (unsigned long long)resets);
+    for (unsigned i = 1; i < SLOTS; i++) {
+        mtl_sub_begin();
+        (void)vk_cb();
+        CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "advance to the original burst slot");
+    }
+    mtl_sub_begin();
+    for (unsigned i = 0; i <= 2 * VK_DESC_PRIMARY_POOL_SETS; i++) (void)vk_alloc_set(layout);
+    CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "primary regrowth submission retires");
+    vk_record_test_descriptor_retained(retained);
+    CHECK(retained[1] == SLOTS + 2, "primary can regrow to the burst count");
+    uint64_t retire_checks, violations;
+    vk_test_descriptor_pools_stats(&retire_checks, &violations);
+    CHECK(retire_checks >= 2 * WINDOW && !violations, "all pool operations follow slot retirement");
+    vkDestroyDescriptorSetLayout(V.dev, layout, NULL);
+    printf("%s: descriptor idle trim %d checks, %d failed\n", fails ? "FAILED" : "ok", checks, fails);
+    return fails != 0;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--storage-detach")) return storage_detach();
     if (argc == 2 && !strcmp(argv[1], "--wb-alias-watch-exhaustion")) return wb_alias_watch_exhaustion();
     if (argc == 2 && !strcmp(argv[1], "--nativeui-geometry")) return nativeui_geometry();
     if (argc == 2 && !strcmp(argv[1], "--settled-wb-service")) return settled_service();
     if (argc == 2 && !strcmp(argv[1], "--settled-wb-budget")) return settled_budget();
+    if (argc == 3 && !strcmp(argv[1], "--settled-wb-admission")) return settled_admission(argv[2]);
+    if (argc == 2 && !strcmp(argv[1], "--settled-wb-invalidate-batches")) return settled_invalidate_batches(1);
+    if (argc == 2 && !strcmp(argv[1], "--settled-wb-invalidate-batches-control")) return settled_invalidate_batches(0);
     if ((argc == 2 || argc == 3) && !strcmp(argv[1], "--settled-wb-preflight")) return settled_preflight(argc == 3 ? argv[2] : NULL);
     if (argc == 3 && !strcmp(argv[1], "--settled-wb-cutout")) return settled_cutout(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "--settled-wb-cpu")) return settled_cpu_writes();
     if (argc == 2 && !strcmp(argv[1], "--settled-wb-learning")) return settled_learning();
     if (argc == 2 && !strcmp(argv[1], "--settled-wb-race")) return settled_race();
+    if (argc == 2 && !strcmp(argv[1], "--detached-write-back")) return detached_write_back_checks();
     if (argc == 2 && !strcmp(argv[1], "--settled-wb")) return settled_suite();
     if (argc == 3 && !strcmp(argv[1], "--settled-wb-child")) return settled_child(!strcmp(argv[2], "off"));
     if (argc == 1 && settled_suite()) return 1;

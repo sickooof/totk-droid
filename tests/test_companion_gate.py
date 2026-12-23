@@ -41,9 +41,21 @@ public final class HandlerThread {
 public final class SystemClock {
     public static long elapsedRealtime() { return 0; }
 }''',
+    'android/os/BatteryManager.java': '''package android.os;
+public final class BatteryManager {
+    public static final String EXTRA_PRESENT = "present";
+    public static final String EXTRA_TEMPERATURE = "temperature";
+}''',
     'android/content/Context.java': '''package android.content;
 public class Context {
+    public Context getApplicationContext() { return this; }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) { return null; }
     public void startActivity(Intent intent) { throw new AssertionError("the probe reports no game error"); }
+}''',
+    'android/content/BroadcastReceiver.java': 'package android.content; public abstract class BroadcastReceiver {}',
+    'android/content/IntentFilter.java': '''package android.content;
+public final class IntentFilter {
+    public IntentFilter(String action) {}
 }''',
     'android/content/Intent.java': '''package android.content;
 public class Intent {
@@ -153,6 +165,10 @@ public class NativeActivity extends Activity {
     public boolean isFinishing() { return false; }
     public boolean hasWindowFocus() { return true; }
     public Window getWindow() { return new Window(); }
+    public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() {
+        return new android.window.OnBackInvokedDispatcher();
+    }
+    public void onBackPressed() {}
     public android.view.Display getDisplay() { return new android.view.Display(); }
     public void onWindowFocusChanged(boolean focused) {}
     public void onTopResumedActivityChanged(boolean top) {}

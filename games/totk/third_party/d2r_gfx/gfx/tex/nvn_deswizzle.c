@@ -41,8 +41,11 @@ int nvn_deswizzle_geom(const nvn_texdesc *d, unsigned level, unsigned layer,
     uint32_t w = mip(d->width, level), h = one_d ? 1 : mip(d->height, level);
     *slices = d->target == 2 ? mip(d->depth ? d->depth : 1, level) : 1;
     *row_bytes = (w + bw - 1) / bw * *bpb; *rows = (h + bh - 1) / bh;
-    *base = (uint64_t)layer * L.layer_size + nvn_tex_level_offset(d, level);
-    nvn_tex_level_tiles(d, level, th, td);
+    unsigned tiles[2];
+    nvn_tex_level_layout(d, level, &L, base, tiles);
+    *base += (uint64_t)layer * L.layer_size;
+    *th = tiles[0];
+    *td = tiles[1];
     return 0;
 }
 
@@ -100,6 +103,10 @@ static int move(const nvn_texdesc *d, unsigned level, unsigned layer, uint8_t *b
                 uint8_t *p = bl + (off + lo - origin);
                 if (to_linear) memcpy(row + x + xx + lo, p, n - lo); else memcpy(p, row + x + xx + lo, n - lo);
             }
+        }
+        if (++block_x == gx) {
+            block_x = 0;
+            if (++block_y == by) { block_y = 0; block_z++; }
         }
     }
     return 0;

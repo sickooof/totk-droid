@@ -157,7 +157,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     private Widgets.Chip statusChip;
     private TextView statusLine, storageText, extrasNote;
     /** note is a confirmation (green dot), not a warning. */
-    private boolean noteOk;
+    private boolean noteOk, modsBusy;
     /** Why the last settings.env write before starting the game failed. */
     private String envError = "";
     /** seedRefused: a start was refused because the shader seed on disk is missing or empty (Home then offers Build
@@ -316,7 +316,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             View.OnFocusChangeListener previous = view.getOnFocusChangeListener();
             view.setOnFocusChangeListener((v, has) -> {
                 if (previous != null) previous.onFocusChange(v, has);
-                if (has && !gameState.free()) { blockedAction = retry; blockedNeed = need; updateGameNotice(); }
+                if (has && !closingGame && !gameState.free()) { blockedAction = retry; blockedNeed = need; updateGameNotice(); }
             });
             view.setOnClickListener(v -> {
                 if (!closingGame && needGameClosed(need, retry)) retry.run();
@@ -335,24 +335,46 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         return false;
     }
     private void gameBanner() {
-        if ((gameControls.isEmpty() && blockedAction == null) || gameState.free()) return;
-        if (blockedAction == null) blockedNeed = screen == Screen.FILES || screen == Screen.ERROR || screen == Screen.INTERRUPTED ? "Installing"
+        boolean graphics = screen == Screen.GRAPHICS;
+        if (gameState.free() || (!graphics && gameControls.isEmpty() && blockedAction == null)) return;
+        if (!graphics && blockedAction == null) blockedNeed = screen == Screen.FILES || screen == Screen.ERROR || screen == Screen.INTERRUPTED ? "Installing"
                 : screen == Screen.STORAGE ? "Moving game data" : screen == Screen.DATA ? "Changing game data" : "Changing saves";
         gameNotice = Theme.paragraph(this, "", 18, Theme.AMBER);
+        gameNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         board.put(gameNotice, 80, 930, 1360, 70);
-        closeGameAction = new Widgets.Action(this, Strings.CLOSE_GAME, false, v -> closeGame());
-        closeGameAction.setTag("close-game");
-        board.put(closeGameAction, 1840, 930, Widgets.Board.WRAP, Widgets.Board.WRAP, Widgets.Board.END, Widgets.Board.START);
+        closeGameAction = new Widgets.Action(this, graphics ? Strings.RESTART_GAME : Strings.CLOSE_GAME, false,
+                v -> { if (graphics) confirmGameRestart(); else closeGame(); });
+        closeGameAction.setTag(graphics ? "restart-game" : "close-game");
+        board.put(closeGameAction, 1840, graphics ? 914 : 930,
+                Widgets.Board.WRAP, Widgets.Board.WRAP, Widgets.Board.END, Widgets.Board.START);
         if (blockedAction == null && screen == Screen.FILES) { blockedAction = () -> go(Screen.UPDATES); blockedNeed = "Installing"; }
         updateGameNotice();
     }
     private void updateGameNotice() {
-        if (gameNotice != null) gameNotice.setText(closingGame ? (closeSent ? Strings.CLOSING_GAME : Strings.WAITING_SAVE)
-                : gameState.state == GameLock.State.ERROR ? Strings.gameLockError(gameState.reason) : Strings.gameRunning(blockedNeed));
+        if (gameNotice != null) {
+            String message;
+            if (closingGame) message = closeSent ? Strings.CLOSING_GAME : Strings.WAITING_SAVE;
+            else if (gameState.state == GameLock.State.ERROR) message = Strings.gameLockError(gameState.reason);
+            else message = screen == Screen.GRAPHICS ? Strings.GRAPHICS_NEXT_START : Strings.gameRunning(blockedNeed);
+            if (!message.contentEquals(gameNotice.getText())) gameNotice.setText(message);
+        }
         if (closeGameAction != null) {
             closeGameAction.setVisibility(gameState.state == GameLock.State.GAME ? View.VISIBLE : View.GONE);
             closeGameAction.setEnabled(!closingGame);
         }
+    }
+    private void confirmGameRestart() {
+        if (closingGame || gameState.state != GameLock.State.GAME) return;
+        openChoice("gfx", Strings.GRAPHICS, Strings.RESTART_CONFIRM, Strings.RESTART_PROGRESS_WARNING,
+                new Object[]{"restart:no", Strings.CANCEL, null, false, (Runnable) this::back},
+                new Object[]{"restart:yes", Strings.RESTART_GAME, null, true, (Runnable) this::restartGame});
+    }
+    private void restartGame() {
+        if (closingGame || !started) return;
+        back();
+        blockedAction = this::startGame;
+        closeGame();
+        if (closingGame) render();
     }
     private void refreshGameState() {
         GameLock.Result next = InstallState.gameState(this);
@@ -708,6 +730,31 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             main.removeCallbacks(refresh);
         }
         super.onStop();
+    }
+    /** The visible menu still depends on the paused game. Propagate its importance
+     * across the :setup/default-process boundary; release when the menu leaves. */
+    private void bindVisibleGame() {
+        if (visibleGameConnection != null || !getIntent().getBooleanExtra(EXTRA_GAME_TASK, false)
+                || InstallState.gameState(this).state != GameLock.State.GAME) return;
+        visibleGameConnection = new ServiceConnection() {
+            @Override public void onServiceConnected(ComponentName name, IBinder service) { }
+            @Override public void onServiceDisconnected(ComponentName name) { }
+        };
+        try {
+            if (!bindService(new Intent(this, GameControlService.class), visibleGameConnection,
+                    BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_ADJUST_WITH_ACTIVITY)) unbindVisibleGame();
+        } catch (RuntimeException failed) {
+            unbindVisibleGame();
+            android.util.Log.w("TotkSetup", "Could not bind the visible menu to the paused game", failed);
+        }
+    }
+    private void unbindVisibleGame() {
+        ServiceConnection connection = visibleGameConnection;
+        visibleGameConnection = null;
+        if (connection != null) {
+            try { unbindService(connection); }
+            catch (IllegalArgumentException gone) { /* already disconnected */ }
+        }
     }
     /** A card mounted, unmounted or removed while the menu is visible: the screens that show where the game data is
      * (Home's missing-card state and Start game, Game data, the storage choices) are rebuilt from the new state. */
@@ -1196,8 +1243,9 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     private Widgets.Prompt prompt(String key, String label, View.OnClickListener click) { return new Widgets.Prompt(this, key, label, click); }
     private Widgets.Prompt backPrompt() { return prompt("B", Strings.P_BACK, v -> back()); }
     private Widgets.Prompt startPrompt() {
-        Widgets.Prompt start = prompt("+", Strings.P_START, v -> startGame());
-        start.setEnabled(InstallState.read(this).playable() && !seedRefused);
+        String label = screen == Screen.GRAPHICS && gameState.state == GameLock.State.GAME ? Strings.P_RESUME_GAME : Strings.P_START;
+        Widgets.Prompt start = prompt("+", label, v -> startGame());
+        start.setEnabled(!closingGame && InstallState.read(this).playable() && !seedRefused);
         return start;
     }
     private Widgets.Panel panel(float x, float y, float w, float h, boolean notch, float padH, float padV) {
@@ -1388,7 +1436,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             for (int i = 0; i < all.length; i++) {
                 String id = all[i];
                 Widgets.PresetCard card = new Widgets.PresetCard(this, Strings.presetName(id), Strings.presetCaption(id),
-                        id.equals(recommended) ? Strings.RECOMMENDED : null, Strings.IN_USE, v -> choosePreset(id));
+                        id.equals(recommended) ? Strings.RECOMMENDED : null, Strings.PRESET_SELECTED, v -> choosePreset(id));
                 card.setTag("preset:" + id);
                 card.setOnFocusChangeListener((v, has) -> { if (has) showDetail("preset:" + id); });
                 presetCards.put(id, card);
@@ -1399,10 +1447,12 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         Widgets.Panel list = panel(80, listTop, 1040, 906 - listTop, false, 28, 28);
         List<String> keys = new ArrayList<>();
         switch (tab) {
-            case Settings.PERFORMANCE: keys.addAll(Arrays.asList("frame_rate", "frame_gen", "render_res", "latency", "gpu_feed")); break;
+            case Settings.PERFORMANCE:
+                keys.addAll(Arrays.asList("frame_rate", "frame_gen", "render_res", "latency", "gpu_feed", "low_memory"));
+                break;
             case Settings.PICTURE: keys.addAll(Arrays.asList("upscaler", "sharpness", "aa", "shadows")); break;
             default:
-                keys.addAll(Arrays.asList("console_mode", "native_hud", "overlay", "overlay_pos"));
+                keys.addAll(Arrays.asList("console_mode", "aspect_ratio", "native_hud", "overlay", "overlay_pos"));
                 if (SettingsStore.secondaryDisplay(this)) keys.add("second_screen");
         }
         for (String key : keys) settingRow(list, key);
@@ -1432,9 +1482,10 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     /** One option row: a ‹ value › selector, or the sharpness slider bound to the current upscaler's value. */
     private void settingRow(LinearLayout parent, String key) {
         String labelKey = key.equals("sharpness") ? "sharpness_fsr" : key;
-        // Five Performance rows share the space below the preset cards; keep the last selector inside the panel.
-        float gap = Settings.option(labelKey).tab.equals(Settings.PERFORMANCE) ? 6 : 18;
-        Widgets.Row row = listRow(parent, "opt:" + key, Strings.optionLabel(labelKey), Strings.optionHint(labelKey), 92, gap);
+        // Performance rows share the space below the preset cards.
+        boolean performance = Settings.option(labelKey).tab.equals(Settings.PERFORMANCE);
+        Widgets.Row row = listRow(parent, "opt:" + key, Strings.optionLabel(labelKey), Strings.optionHint(labelKey),
+                performance ? 76 : 92, performance ? 6 : 18);
         row.setFocusableInTouchMode(true);   // a tap selects the row (and shows its detail); the arrows change it
         if (key.equals("sharpness")) {
             Widgets.Slider slider = new Widgets.Slider(this, row, value -> {
@@ -1518,6 +1569,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         noteRow.addView(line, Widgets.margins(Widgets.size(-1, -2), 0, 20, 0, 0));
         detail.addView(noteRow);
         detailNote = noteRow;
+        if (screen == Screen.GRAPHICS && !gameState.free()) detailNote.setVisibility(View.GONE);
     }
     private void fact(String key, View value) { detailFacts.addView(Widgets.fact(this, key, value)); }
     private void fact(String key, String value) { fact(key, Theme.text(this, value, false, 20, Theme.TEXT)); }
@@ -1618,7 +1670,6 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         }
         detailConstraint.setText(constraint == null ? "" : constraint);
         detailConstraint.setVisibility(constraint == null ? View.GONE : View.VISIBLE);
-        if (detailNote != null) detailNote.setVisibility(View.VISIBLE);
         if (detailDiagram.getVisibility() == View.VISIBLE) fitDiagram(id.substring(4).equals("sharpness") ? "sharpness_fsr" : id.substring(4));
     }
     /** The picture takes its preferred height, or what is left of the detail panel once the text, facts, constraint
@@ -1864,6 +1915,110 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             String message = outcome;
             main.post(() -> { note = message == null ? "" : message; if (screen == Screen.DATA) render(); });
         });
+    }
+
+    // ---------- mods ----------
+    private void chooseMods() {
+        if (modsBusy) return;
+        List<Object[]> options = new ArrayList<>();
+        options.add(new Object[]{"mods:tree", Strings.MODS_TREE, Strings.MODS_TREE_HINT, false, (Runnable) () -> pickMods(true)});
+        options.add(new Object[]{"mods:zip", Strings.MODS_ZIP, Strings.MODS_ZIP_HINT, false, (Runnable) () -> pickMods(false)});
+        if (ModImport.read(getFilesDir()) != null)
+            options.add(new Object[]{"mods:remove", Strings.MODS_REMOVE, Strings.MODS_REMOVE_HINT, true, (Runnable) this::removeMods});
+        openChoice("data", Strings.MODS_ROW, Strings.MODS_FROM, Strings.MODS_BODY, options.toArray(new Object[0][]));
+    }
+    private void pickMods(boolean tree) {
+        if (!needGameClosed("Changing the mods", () -> pickMods(tree))) return;
+        if (screen == Screen.CHOICE) back();
+        Intent intent = tree ? new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                : new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { startActivityForResult(intent, tree ? REQ_MODS_TREE : REQ_MODS_ZIP); } catch (ActivityNotFoundException missing) { showNote(Strings.PICKER_MISSING); }
+    }
+    private void removeMods() {
+        if (!needGameClosed("Changing the mods", this::removeMods)) return;
+        if (modsBusy) return;
+        if (screen == Screen.CHOICE) back();
+        modsWork(Strings.MODS_REMOVING, () -> {
+            try (GameLock.Hold held = GameLock.hold(getFilesDir())) {
+                held.requireFree();
+                return ModImport.remove(getFilesDir()) ? ok(Strings.MODS_REMOVED) : failed(Strings.MODS_NOT_REMOVED);
+            } catch (IOException locked) { return failed(Strings.gameLockError(locked.toString())); }
+        });
+    }
+    private static String[] ok(String message) { return new String[]{message, "ok"}; }
+    private static String[] failed(String message) { return new String[]{message, null}; }
+    /** Run an import or a removal on the worker and show its outcome (ok(...) or failed(...)) on the Game data screen. */
+    private void modsWork(String busyNote, java.util.concurrent.Callable<String[]> task) {
+        modsBusy = true; note = busyNote; noteOk = true;
+        if (screen == Screen.DATA) render();
+        try {
+            worker.execute(() -> {
+                String[] outcome;
+                try { outcome = task.call(); } catch (Exception unexpected) { outcome = failed(Strings.modsError("", unexpected.toString())); }
+                String[] result = outcome;
+                main.post(() -> { modsBusy = false; note = result[0]; noteOk = result[1] != null; if (screen == Screen.DATA) render(); });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException closing) {
+            modsBusy = false; note = ""; noteOk = false;
+        }
+    }
+    /** Copy the picked folder or zip into <private files>/mods/<version> (ModImport): the game uses it from its next start. */
+    private void installMods(Uri uri, boolean tree) {
+        if (!needGameClosed("Changing the mods", () -> installMods(uri, tree))) return;
+        if (modsBusy) return;
+        ContentResolver resolver = getContentResolver();
+        modsWork(Strings.MODS_IMPORTING, () -> {
+            String source = tree ? treeName(uri) : Inputs.describe(resolver, uri).name;
+            try (GameLock.Hold held = GameLock.hold(getFilesDir())) {
+                held.requireFree();
+                try (ModImport.Session session = new ModImport.Session(getFilesDir(), source)) {
+                    if (tree) {
+                        String path = FileAccess.granted() ? FileAccess.treePath(this, uri) : null;   // its real path with All files access
+                        if (path != null && new File(path).isDirectory()) ModImport.addTree(session, new File(path));
+                        else addDocumentTree(resolver, uri, android.provider.DocumentsContract.getTreeDocumentId(uri), "", session, 0);
+                    } else {
+                        File direct = FileAccess.directFile(this, uri, -1);
+                        InputStream in = direct != null ? new java.io.FileInputStream(direct) : resolver.openInputStream(uri);
+                        if (in == null) throw new IOException("unreadable");
+                        ModImport.addZip(session, in);
+                    }
+                    ModImport.Summary done = session.commit();
+                    return ok("Imported " + Strings.modsState(done.files, done.bytes, done.modules.size()));
+                }
+            } catch (ModImport.Invalid invalid) {
+                return failed(Strings.modsError(invalid.code, invalid.getMessage()));
+            } catch (IOException | RuntimeException error) {
+                return failed(Strings.modsError("", error.toString()));
+            }
+        });
+    }
+    /** A picked folder that has no real path for this app: its documents through the picker's provider, depth first,
+     * each under its path inside the folder. A listing the provider is still loading, or reports an error for, stops
+     * the import: a part of a folder must never replace the earlier mods. */
+    private static void addDocumentTree(ContentResolver resolver, Uri tree, String id, String path, ModImport.Session session, int depth) throws IOException {
+        if (depth > ModImport.MAX_DEPTH + 8) throw new ModImport.Invalid("bad_path", path);
+        String[] columns = {android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID, android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE};
+        List<String[]> children = new ArrayList<>();
+        try (android.database.Cursor cursor = resolver.query(android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), columns, null, null, null)) {
+            if (cursor == null) throw new IOException("the folder cannot be listed");
+            android.os.Bundle extras = cursor.getExtras();
+            if (extras != null && (extras.getBoolean(android.provider.DocumentsContract.EXTRA_LOADING) || extras.getString(android.provider.DocumentsContract.EXTRA_ERROR) != null))
+                throw new IOException("the folder's listing is incomplete");
+            while (cursor.moveToNext()) {
+                if (cursor.isNull(0) || cursor.isNull(1) || children.size() >= ModImport.MAX_FILES) throw new IOException("the folder cannot be listed completely");
+                children.add(new String[]{cursor.getString(0), cursor.getString(1), cursor.getString(2)});
+            }
+        } catch (RuntimeException unavailable) { throw new IOException("the folder cannot be listed: " + unavailable); }
+        for (String[] child : children) {
+            String at = path.isEmpty() ? child[1] : path + "/" + child[1];
+            if (android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(child[2])) { addDocumentTree(resolver, tree, child[0], at, session, depth + 1); continue; }
+            try (InputStream in = resolver.openInputStream(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, child[0]))) {
+                if (in == null) throw new IOException("unreadable: " + at);
+                session.add(at, in);
+            }
+        }
     }
 
     private void confirmDelete() {

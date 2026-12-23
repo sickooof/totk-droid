@@ -2,7 +2,9 @@ package com.aure.totk;
 
 import android.app.NativeActivity;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.Configuration;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
@@ -66,6 +68,15 @@ public final class TotkActivity extends NativeActivity {
     static native void nativeGameDisplayDecision(int owner, int external, int decision);
     private static native String nativeBootProgress(long[] counts);
 
+    /** The overlay's background sampler uses the sticky system snapshot when battery sysfs is unreadable. */
+    private int batteryTemperatureDeciC() {
+        Intent battery = getApplicationContext().registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (battery == null || !battery.getBooleanExtra(BatteryManager.EXTRA_PRESENT, false)) {
+            return Integer.MIN_VALUE;
+        }
+        return battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
+    }
+
     /** runtime/frontend_android.c, on this (the UI) thread: the game asks for text (nn::swkbd). TextEntry answers exactly
      * once: the UTF-8 text, or null when the player cancelled. */
     public void showTextInput(long serial, String prompt, String initial, int maxUnits, int minUnits, boolean secure,
@@ -100,8 +111,8 @@ public final class TotkActivity extends NativeActivity {
     }
 
     private float frameRateHint;
-    /** Native UI thread, on each window/display lifecycle update. This is an app-local refresh request.
-     * -1 selects the highest advertised rate, including fractional Hz.
+    /** Native UI thread, on each window/display lifecycle update. This is an app-local refresh request,
+     * not a display-mode or Android setting change. -1 selects the highest advertised rate, including fractional Hz.
      * Integer requests retain the 0.01 Hz matching tolerance; 0 means no validated override. */
     public float selectFrameRateHint(int hz) {
         try {
@@ -189,6 +200,7 @@ public final class TotkActivity extends NativeActivity {
     @Override protected void onCreate(Bundle state) {
         ExitNotice.attach(this);
         super.onCreate(state);
+        registerGameMenuBack();
         // NativeActivity synchronously loads totk.env in ANativeActivity_onCreate.
         // Query only after super, before constructing a controller or display listener.
         // The companion art is generated on the device by the optional setup stage; without it the companion stays off.
@@ -238,6 +250,24 @@ public final class TotkActivity extends NativeActivity {
         if (saves != null) saves.flush();
     }
     private boolean settingsRequested;
+    private boolean gameMenuOpen;
+    /** Android Back opens the existing menu over the live game task; it never destroys NativeActivity. */
+    private void registerGameMenuBack() {
+        // Android 16 ignores onBackPressed for target 36 apps. All supported
+        // devices are API 33+, where the predictive-back dispatcher is available.
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::showGameMenu);
+    }
+    public void showGameMenu() {
+        if (!resumed || gameMenuOpen || isFinishing()) return;
+        gameMenuOpen = true;
+        try { SetupActivity.openOnGame(this); }
+        catch (RuntimeException unavailable) {
+            gameMenuOpen = false;
+            Log.w("TotkGame", "Could not open the in-game menu", unavailable);
+        }
+    }
+    @Override public void onBackPressed() { showGameMenu(); }
     /** Reuse/reparent the singleTask game, never finish it: NativeActivity.onDestroy exits the game process. */
     private void ensureMainDisplay() {
         if (GameLaunch.onMainScreen(this)) {
@@ -272,6 +302,7 @@ public final class TotkActivity extends NativeActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        gameMenuOpen = false;
         if (displaySleep != null) displaySleep.refresh();
         if (!displayPaused) {
             pauseSavesFlushed = false;

@@ -84,6 +84,7 @@ enum { WB_WATCH_MAX = 4096 };
 static wb_watch g_wb_watch[WB_WATCH_MAX];
 static _Atomic unsigned g_wb_watch_used;
 static _Atomic uint64_t g_wb_faults, g_wb_preps;
+static _Atomic uint64_t g_wb_write_revision;
 static _Atomic int g_nr;
 /* Slot publication is serialized by g_slot_mu. Advance after live publication or removal: an acquire snapshot
    must never authorize a range incarnation that has not yet become live. Unrelated changes do not stale older refs. */
@@ -1268,6 +1269,8 @@ static int wb_unprotect_write(range_t *r, uintptr_t p, int host, uintptr_t addre
             if (!atomic_compare_exchange_strong(&w->state, &state, WB_ARMED)) atomic_store(&w->state, WB_FREE);
             continue;
         }
+        /* Publish the revocation before waiting for arming or changing permissions. */
+        atomic_fetch_add_explicit(&g_wb_write_revision, 1, memory_order_release);
         atomic_store(&w->cpu_address, address);
         /* Finish the finite permission update before disarming; otherwise its tail could re-protect pages
            after this CPU write won. This waits only for mprotect/page publication, never a WB GPU ticket. */
@@ -1901,8 +1904,8 @@ size_t nvn_dirty_lag_batch_count(const nvn_dirty_lag_batch *batch) {
 uint64_t nvn_dirty_lag_batch_bytes(const nvn_dirty_lag_batch *batch) {
     return batch && batch->impl && batch->impl != LAG_BATCH_FAILED ? ((const lag_batch_impl *)batch->impl)->bytes : 0;
 }
-static void protect_pages(const void *addr, size_t len, int exact) {
-    if (!len || !nvn_dirty_tracked(addr, len)) return;
+static int protect_pages(const void *addr, size_t len, int exact) {
+    if (!len || !nvn_dirty_tracked(addr, len)) return 0;
     range_t *r = find((uintptr_t)addr);
     uintptr_t a = (uintptr_t)addr, p = (a - r->base) >> g_shift, q = (a + len - 1 - r->base) >> g_shift;
     if (r->lag) {
@@ -1919,13 +1922,13 @@ static void protect_pages(const void *addr, size_t len, int exact) {
                 atomic_fetch_add_explicit(&g_lag_rearms, 1, memory_order_relaxed);
             if (!ok) die("dirty baseline watch mprotect failed");
         }
-        return;
+        return 1;
     }
     if (exact) for (uintptr_t i = p; i <= q; i++) atomic_store(&r->exact[i], WATCH_EXACT);
     else if (g_unit > 1) { uintptr_t np = range_pages(r); p = p / g_unit * g_unit; q = (q / g_unit + 1) * g_unit - 1; if (q >= np) q = np - 1; }
-    protect_span(r, p, q, 1, NULL, exact, exact ? NVN_DIRTY_MP_EXACT : NVN_DIRTY_MP_TEXTURE);
+    return protect_span(r, p, q, 1, NULL, exact, exact ? NVN_DIRTY_MP_EXACT : NVN_DIRTY_MP_TEXTURE);
 }
-void nvn_dirty_protect(const void *addr, size_t len) { protect_pages(addr, len, 0); }
+int nvn_dirty_protect(const void *addr, size_t len) { return protect_pages(addr, len, 0); }
 void nvn_dirty_protect_exact(const void *addr, size_t len) { protect_pages(addr, len, 1); }
 void *nvn_dirty_wb_watch(const void *addr, size_t len, uint64_t stamp) {
     if (!len || !nvn_dirty_tracked(addr, len)) return NULL;
@@ -1955,6 +1958,9 @@ void *nvn_dirty_wb_watch(const void *addr, size_t len, uint64_t stamp) {
 int nvn_dirty_wb_written(const void *watch) {
     const wb_watch *w = watch;
     return !w || atomic_load_explicit(&w->state, memory_order_acquire) != WB_ARMED;
+}
+uint64_t nvn_dirty_wb_write_revision(void) {
+    return atomic_load_explicit(&g_wb_write_revision, memory_order_acquire);
 }
 uintptr_t nvn_dirty_wb_cpu_address(const void *watch) {
     const wb_watch *w = watch;

@@ -137,6 +137,48 @@ static void texture_case(nvn_texdesc d) {
     free(old); free(region);
 }
 
+/* Independent point-address oracle for spans crossing a block or depth group.
+   Check row padding, skipped texels, the other mip/layer and end guards too. */
+static void span_case(nvn_texdesc d, unsigned mip, unsigned layer) {
+    nvn_texlayout layout; nvn_tex_layout(&d, &layout);
+    uint32_t width, rows, slices, bpb;
+    uint64_t base;
+    unsigned th, td;
+    int valid = nvn_deswizzle_geom(&d, mip, layer, &width, &rows, &slices, &base, &th, &td, &bpb);
+    CHECK(!valid);
+    if (valid) return;
+    size_t pitch = width + 7, linear_size = pitch * rows * slices + 32, storage_size = layout.size + 32;
+    uint8_t *tiled = alloc(storage_size), *linear = alloc(linear_size);
+    uint8_t *out = alloc(linear_size), *expected_linear = alloc(linear_size);
+    uint8_t *encoded = alloc(storage_size), *expected_tiled = alloc(storage_size);
+    for (size_t i = 0; i < storage_size; i++) tiled[i] = (uint8_t)random_u32();
+    for (size_t i = 0; i < linear_size; i++) linear[i] = (uint8_t)random_u32();
+    uint64_t block = UINT64_C(512) << (th + td);
+    const uint64_t starts[] = {0, block - 512, block * 5 + 512};
+    const uint64_t lengths[] = {512, 4 * block, UINT64_MAX};
+    for (unsigned i = 0; i < sizeof starts / sizeof *starts; i++) {
+        memset(out, 0x78, linear_size);
+        memset(expected_linear, 0x78, linear_size);
+        memcpy(encoded, tiled, storage_size);
+        memcpy(expected_tiled, tiled, storage_size);
+        unsigned touched = 0;
+        for (uint32_t z = 0; z < slices; z++) for (uint32_t y = 0; y < rows; y++) for (uint32_t x = 0; x < width; x++) {
+            uint64_t address = nvn_bl_offset(x, y, z, width, rows, th, td);
+            if (address < starts[i] || address - starts[i] >= lengths[i]) continue;
+            size_t at = ((size_t)z * rows + y) * pitch + x;
+            expected_linear[at] = tiled[base + address];
+            expected_tiled[base + address] = linear[at];
+            touched++;
+        }
+        CHECK(touched && touched < width * rows * slices);
+        CHECK(!nvn_deswizzle_span(&d, mip, layer, tiled, out, pitch, starts[i], lengths[i]));
+        CHECK(!nvn_swizzle_span(&d, mip, layer, linear, pitch, encoded, starts[i], lengths[i]));
+        CHECK(!memcmp(out, expected_linear, linear_size));
+        CHECK(!memcmp(encoded, expected_tiled, storage_size));
+    }
+    free(expected_tiled); free(encoded); free(expected_linear); free(out); free(linear); free(tiled);
+}
+
 static int bench(void) {
     const nvn_texdesc d = {.target=1, .format=0x25, .width=2048, .height=2048, .depth=1, .levels=1};
     nvn_texlayout layout; nvn_tex_layout(&d, &layout);
@@ -190,6 +232,9 @@ int main(int argc, char **argv) {
     /* Keep tall/deep packaged GOB variants from collapsing to small mip tiles. */
     for (unsigned th = 0; th <= 5; th++) for (unsigned td = 0; td <= 4; td++)
         texture_case((nvn_texdesc){.target=2, .format=0x19, .width=23, .height=259, .depth=17, .levels=3, .pkg_block_h=(int)((td << 4) | th) + 1});
+    span_case((nvn_texdesc){.target=2, .format=0x25, .width=201, .height=137, .depth=13,
+        .levels=3, .pkg_block_h=0x23 + 1}, 1, 0);
+    span_case((nvn_texdesc){.target=4, .format=0x44, .width=347, .height=351, .depth=3, .levels=4}, 1, 2);
     uint8_t storage[4096], before[4096], src[64]; memset(storage, 0xa7, sizeof storage); memcpy(before, storage, sizeof storage);
     nvn_texdesc invalid = {.target=1, .format=0x25, .width=16, .height=16, .depth=1, .levels=1};
     CHECK(nvn_swizzle_region(&invalid,0,0,63,0,0,2,1,1,src,64,64,storage) == -1);

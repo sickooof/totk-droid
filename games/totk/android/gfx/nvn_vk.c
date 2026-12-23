@@ -830,6 +830,7 @@ static void vk_init_once(void) {
     V.has_custom_border = has_ext("VK_EXT_custom_border_color") && f_cbc.customBorderColors && f_cbc.customBorderColorWithoutFormat;
     V.has_null_descriptor = has_ext("VK_EXT_robustness2") && f_rob2.nullDescriptor;
     V.has_index_u8 = has_ext("VK_EXT_index_type_uint8") && f_u8.indexTypeUint8;
+    V.has_indirect_first_instance = f2.features.drawIndirectFirstInstance;
     V.has_depth_clip_control = has_ext("VK_EXT_depth_clip_control") && f_dcc.depthClipControl;
     V.has_divisor = has_ext("VK_EXT_vertex_attribute_divisor") && f_div.vertexAttributeInstanceRateDivisor;
     V.has_bc = f2.features.textureCompressionBC; V.has_geometry = f2.features.geometryShader;
@@ -1028,6 +1029,13 @@ static alias_ent *g_alias; static int g_nalias, g_capalias;
 static pthread_mutex_t g_pool_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_pool_identity;
 static uint64_t g_pool_bytes, g_pool_cpu;
+static _Atomic uint64_t g_pool_shmem_copy_bytes;
+static uint64_t g_pool_shmem_discard[3]; /* under g_pool_mu */
+extern int runtime_guest_shmem_copy(void *dst, uintptr_t src, size_t size) __attribute__((weak));
+extern void runtime_guest_shmem_replaced(uintptr_t base, size_t size, uint64_t counters[3]) __attribute__((weak));
+extern int runtime_guest_shmem_alias_source(uintptr_t base, size_t size) __attribute__((weak));
+extern int runtime_guest_shmem_allocated(uint64_t *bytes) __attribute__((weak));
+extern int runtime_guest_shmem_occupied(uintptr_t base, size_t size, uint64_t totals[2]) __attribute__((weak));
 static uint64_t g_wb_alias_maps, g_wb_alias_bytes;   /* g_pool_mu; one mapping per supported K_OWN */
 /* Address index for resolve(): GPU-backed spans sorted by start, plus elementary segments naming the furthest-reaching
    span. An early large pool kept the old prefix-max backscan linear; resolve_local was 10.6% of recording at Lookout Landing. */
@@ -1037,6 +1045,7 @@ static span_t *g_span; static span_seg_t *g_span_seg; static int *g_span_heap; s
 static _Atomic uint64_t g_span_gen = 1;   /* bumped (under g_pool_mu) with every change of the pools or aliases */
 static _Atomic uint64_t g_owner_gen = 1; /* physical buffer ownership, independent of virtual mapping churn */
 static void span_changed(void) { g_span_dirty = 1; atomic_fetch_add_explicit(&g_span_gen, 1, memory_order_release); }
+uint64_t vk_pool_mapping_generation(void) { return atomic_load_explicit(&g_span_gen, memory_order_acquire); }
 
 static uintptr_t page_sz(void) { static uintptr_t p; if (!p) p = (uintptr_t)getpagesize(); return p; }
 static pool_ent *own_containing(uintptr_t a, uintptr_t b) {   /* caller holds g_pool_mu */
@@ -1157,17 +1166,20 @@ static int back_pool(pool_ent *e) {
     /* Move the contents in, then put the dma-buf where they were: one mmap replaces the pages at once. */
     void *tmp = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (tmp == MAP_FAILED) DIE("pool %#llx+%#zx: mapping the dma-buf: %s", (unsigned long long)e->base, size, strerror(errno));
-    memcpy(tmp, (void *)e->base, size);
+    if (runtime_guest_shmem_copy && runtime_guest_shmem_copy(tmp, e->base, size))
+        atomic_fetch_add_explicit(&g_pool_shmem_copy_bytes, size, memory_order_relaxed);
+    else memcpy(tmp, (void *)e->base, size);
     mapping_forget(e->base, e->end);   /* MAP_FIXED failure may already have changed the old mapping */
     if (mmap((void *)e->base, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) != (void *)e->base)
         DIE("pool %#llx+%#zx: mapping the dma-buf at the guest address: %s", (unsigned long long)e->base, size, strerror(errno));
+    if (runtime_guest_shmem_replaced) runtime_guest_shmem_replaced(e->base, size, g_pool_shmem_discard);
     if (g_wb_alias_enabled) {
         e->wb_alias = tmp; g_wb_alias_maps++; g_wb_alias_bytes += size;
     } else munmap(tmp, size);
     e->fd = fd;
     return 1;
 }
-static void unback_pool(pool_ent *e) {
+static void restore_pool_pages(pool_ent *e) {
     size_t size = e->end - e->base;
     if (e->fd >= 0) {   /* contents back into ordinary shared memory, moved into place in one step */
         void *fresh = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -1507,8 +1519,13 @@ int mtl_vpool_replace(void *dst, const void *src, uint64_t size) {
         }
         /* An unproved source or failed fd mmap can still use the legacy shared-page fallback.
            Its current backing is not proved by an allocation range, so it publishes no alias. */
-        if (got != dst) got = mremap((void *)src, 0, (size_t)size, MREMAP_MAYMOVE | MREMAP_FIXED, dst);
+        if (got != dst) {
+            if (!runtime_guest_shmem_alias_source || runtime_guest_shmem_alias_source((uintptr_t)src, size))
+                got = mremap((void *)src, 0, (size_t)size, MREMAP_MAYMOVE | MREMAP_FIXED, dst);
+            else errno = EINVAL;
+        }
     }
+    if (got == dst && runtime_guest_shmem_replaced) runtime_guest_shmem_replaced(va, size, NULL);
     int error = errno, ok = got == dst;
     pthread_mutex_unlock(&g_pool_mu);
     errno = error;
@@ -1544,10 +1561,15 @@ int mtl_pool_alias(void *dst, const void *src, uint64_t size) {
     if (o && o->fd >= 0) {
         if (!g_wb_alias_enabled) off = (uintptr_t)src - o->base;
         if (mmap(dst, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, o->fd, (off_t)pool_fd_offset(o, off)) == dst) {
+            if (runtime_guest_shmem_replaced) runtime_guest_shmem_replaced((uintptr_t)dst, size, NULL);
             alias_replace((uintptr_t)dst, (uintptr_t)dst + size, o, off);
             ok = 1;
         } else LOGV("【红】virtual pool alias at %p (+%#llx): %s", dst, (unsigned long long)size, strerror(errno));
     }
+    /* MapVirtual will try a shared mremap after a failed DMA alias. Protect
+       its source before dropping the lock that serializes pool replacement. */
+    if (!ok && runtime_guest_shmem_alias_source && !runtime_guest_shmem_alias_source((uintptr_t)src, size))
+        DIE("guest shmem: cannot preserve fallback alias %p+%#llx in discard mode", src, (unsigned long long)size);
     pthread_mutex_unlock(&g_pool_mu);
     return ok;
 }
@@ -1935,6 +1957,35 @@ int mtl_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off) {
 /* mtl_pool_invalidate: vk_res.c (GPU write-back of renderings into CPU-pool textures) */
 void gpu_pool_totals(uint64_t *n, uint64_t *bytes) { pthread_mutex_lock(&g_pool_mu); *n = (uint64_t)g_npool; *bytes = g_pool_bytes; pthread_mutex_unlock(&g_pool_mu); }
 
+static void guest_shmem_scan(void) {
+    /* One explicit snapshot: seeking extents under the pool lock can stall
+       registration, so the ordinary memory reporting path never scans. */
+    extern uint64_t g_frame_pub __attribute__((weak));
+    static uint64_t threshold;
+    static int configured;
+    if (!configured) {
+        const char *value = getenv("TOTK_VK_GUEST_SHMEM_SCAN_FRAME");
+        if (value && *value >= '1' && *value <= '9') threshold = strtoull(value, NULL, 10);
+        configured = 1;
+    }
+    if (!threshold || !&g_frame_pub || g_frame_pub < threshold || !runtime_guest_shmem_occupied) return;
+    threshold = 0;
+    uint64_t totals[2] = {0};
+    int complete = 1;
+    pthread_mutex_lock(&g_pool_mu);
+    for (int i = 0; i < g_npool; i++) {
+        const pool_ent *pool = g_pools[i];
+        if (pool->kind != K_OWN || pool->fd < 0) continue;
+        if (!runtime_guest_shmem_occupied(pool->base, pool->end - pool->base, totals)) {
+            complete = 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_pool_mu);
+    LOGV("[guest-shmem-displaced] frame=%llu complete=%d covered_bytes=%llu occupied_bytes=%llu",
+         (unsigned long long)g_frame_pub, complete, (unsigned long long)totals[0], (unsigned long long)totals[1]);
+}
+
 /* ---------- submissions ----------
    A submission is recorded into the "pre" and "main" command buffers of one slot of a small ring (vk_int.h). Its
    CPU-visible results (post ops) are applied by the completion thread once the slot's VkFence signals, in submission
@@ -1948,9 +1999,65 @@ enum { OQ = 256 };
 typedef struct occl_node { struct occl_node *prev; uint64_t total; unsigned refs; int ready; } occl_node;
 typedef struct occl_page { struct occl_page *next; VkQueryPool qp; uint32_t used; occl_node *node[OQ]; } occl_page;
 typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr, type, cval; uint32_t tsq1; occl_node *occl; uint64_t report_ticks, report_origin; } post_op;   /* 1 event, 2 counter; cval fixed at recording, tsq1: timestamp query + 1; report provenance staged until g_mu publication */
-typedef struct { VkBuffer buf; VkDeviceMemory mem; uint8_t *ptr; VkDeviceSize size, used; } chunk_t;
-typedef struct { chunk_t *chunks; int nchunk, capchunk; VkDeviceSize min, reserve; } arena_t;   /* host-visible bump allocator; min: chunk size (0: 8 MiB), reserve: compacted high-water */
+typedef struct { VkBuffer buf; VkDeviceMemory mem; uint8_t *ptr; VkDeviceSize size, used, allocation; int general_use; } chunk_t;
+typedef struct { chunk_t *chunks; int nchunk, capchunk; VkDeviceSize min, reserve; } arena_t;   /* min: snapshot chunk size (0: slot arena), reserve: compacted high-water */
 static uint64_t arena_compact_ns[2], arena_compacts[2]; /* walking only: slot / snapshot */
+static _Atomic uint64_t arena_tail_reuses[2], arena_tail_bytes[2];
+static pthread_once_t arena_tails_once = PTHREAD_ONCE_INIT;
+static int arena_tails_on;
+static void arena_tails_init(void) { arena_tails_on = !vk_off("arenatails"); }
+
+typedef struct { uint64_t capacity, allocated, peak, objects, created; } arena_memory_class;
+typedef struct { arena_memory_class slot, snapshot; uint64_t combined_peak; } arena_memory_sample;
+static arena_memory_sample g_arena_memory;
+static pthread_mutex_t g_arena_memory_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_arena_memory_last_log;
+static pthread_once_t g_arena_peak_once = PTHREAD_ONCE_INIT;
+static int g_arena_peak_log;
+static void arena_peak_log_init(void) {
+    const char *value = getenv("TOTK_VK_ARENA_PEAK_LOG");
+    g_arena_peak_log = value && !strcmp(value, "1");
+}
+static void arena_memory_update(const chunk_t *chunk, vk_memory_purpose purpose, int added) {
+    pthread_once(&g_arena_peak_once, arena_peak_log_init);
+    pthread_mutex_lock(&g_arena_memory_mu);
+    arena_memory_class *kind = purpose == VK_MEMORY_SNAPSHOT ? &g_arena_memory.snapshot : &g_arena_memory.slot;
+    if (added) {
+        kind->objects++;
+        kind->created++;
+        kind->capacity += chunk->size;
+        kind->allocated += chunk->allocation;
+        if (kind->allocated > kind->peak) kind->peak = kind->allocated;
+        uint64_t total = g_arena_memory.slot.allocated + g_arena_memory.snapshot.allocated;
+        if (total > g_arena_memory.combined_peak) {
+            g_arena_memory.combined_peak = total;
+            if (g_arena_peak_log && total - g_arena_memory_last_log >= (16ull << 20)) {
+                g_arena_memory_last_log = total;
+                LOGV("[arena-allocation-high] sub=%llu slot=%llu snapshot=%llu total=%llu",
+                    (unsigned long long)vk_submit_serial(), (unsigned long long)g_arena_memory.slot.allocated,
+                    (unsigned long long)g_arena_memory.snapshot.allocated, (unsigned long long)total);
+            }
+        }
+    } else {
+        kind->objects--;
+        kind->capacity -= chunk->size;
+        kind->allocated -= chunk->allocation;
+    }
+    pthread_mutex_unlock(&g_arena_memory_mu);
+}
+
+static arena_memory_sample arena_memory_take(int reset) {
+    pthread_mutex_lock(&g_arena_memory_mu);
+    arena_memory_sample sample = g_arena_memory;
+    if (reset) {
+        g_arena_memory.slot.peak = sample.slot.allocated;
+        g_arena_memory.snapshot.peak = sample.snapshot.allocated;
+        g_arena_memory.combined_peak = sample.slot.allocated + sample.snapshot.allocated;
+        g_arena_memory_last_log = g_arena_memory.combined_peak;
+    }
+    pthread_mutex_unlock(&g_arena_memory_mu);
+    return sample;
+}
 #define RING 8
 typedef struct {
     VkCommandPool pool; VkCommandBuffer cb, pre; int pre_open;
@@ -1964,9 +2071,11 @@ typedef struct {
     uint32_t tsq_first, tsq_count;
     nvn_dirty_lag_batch walking_guards; /* walking-built, immutable until this slot's queue publication */
     arena_t ar;   /* transient memory */
+    int staging_cap_mb;
     VkDescriptorPool *dpools; int ndpool, capdpool, curdpool, curdsets;   /* walk every reset pool before allocating another */
     vk_desc_stock *dstock;   /* TOTK_VK_DESC_STOCK=1: per-layout sets kept across this slot's generations */
     int dstock_on;           /* this slot's stock policy, switched only in slot_descriptors_recycle */
+    vk_desc_idle desc_idle;
     VkQueryPool ts; int ts_on;   /* GPU timestamps at the start and end of the main command buffer */
     occl_page *oq, *oq_cur;   /* reset/reused only after this slot's fence and occl_complete */
     vk_gpuprof_slot *gpuprof;   /* query pool and records, reused only after the slot fence */
@@ -1976,6 +2085,7 @@ static void chunk_release(chunk_t *c, vk_memory_purpose purpose) {
     vkUnmapMemory(V.dev, c->mem);
     vkDestroyBuffer(V.dev, c->buf, NULL);
     vk_memory_release(c->mem, purpose);
+    arena_memory_update(c, purpose, 0);
 }
 static void arena_release(arena_t *a) {
     for (int i = 0; i < a->nchunk; i++) chunk_release(&a->chunks[i], a->min ? VK_MEMORY_SNAPSHOT : VK_MEMORY_SLOT);
@@ -1993,7 +2103,7 @@ static void arena_reset(arena_t *a, int max_bos) {
         a->reserve = reserve;
         unsigned kind = a->min != 0;
         arena_compacts[kind]++; arena_compact_ns[kind] += host_now_ns() - start;
-    } else for (int i = 0; i < a->nchunk; i++) a->chunks[i].used = 0;
+    } else for (int i = 0; i < a->nchunk; i++) { a->chunks[i].used = 0; a->chunks[i].general_use = 0; }
 }
 /* TOTK_VK_STAGING_RETAIN_MB (default unset: no cap). A slot's transient arena holds the staging of its texture uploads
    (vk_res.c), and arena_reset keeps whatever a submission needed, compacted into one high-water chunk: a burst of
@@ -2001,11 +2111,17 @@ static void arena_reset(arena_t *a, int max_bos) {
    after its reset (whole chunks, oldest first, and a high-water hint clipped to N); a later submission that needs more
    allocates it again. Live (totk.ctl) at each slot open, after the slot's fence. */
 static int g_staging_retain_launch = -1;   /* MiB, -1: no cap; parsed once (pthread_once) */
+static int g_staging_early_trim, g_staging_burst_trim;
 static _Atomic uint64_t g_staging_trims, g_staging_trimmed;
+static _Atomic uint64_t g_staging_early_trims, g_staging_early_released;
 static pthread_once_t g_staging_once = PTHREAD_ONCE_INIT;
 static void staging_retain_parse(void) {
     const char *e = getenv("TOTK_VK_STAGING_RETAIN_MB");
-    if (e && *e) { long n = atol(e); g_staging_retain_launch = n < 8 ? 8 : n > 4096 ? 4096 : (int)n; }
+    if (e && *e) { long n = atol(e); g_staging_retain_launch = n < 1 ? 8 : n > 4096 ? 4096 : (int)n; }
+    e = getenv("TOTK_VK_STAGING_EARLY_TRIM");
+    g_staging_early_trim = e && !strcmp(e, "1");
+    e = getenv("TOTK_VK_STAGING_BURST_TRIM");
+    g_staging_burst_trim = e && !strcmp(e, "1");
     if (g_staging_retain_launch < 0) LOGV("staging retention: no cap (TOTK_VK_STAGING_RETAIN_MB unset: each slot keeps its upload high-water)");
     else LOGV("staging retention: %d MiB per slot (TOTK_VK_STAGING_RETAIN_MB; %d slots)", g_staging_retain_launch, RING);
 }
@@ -2018,20 +2134,34 @@ static int staging_retain_mb(void) {
         LOGV("staging retention: %d MiB per slot (live; -1 = no cap; each slot applies it at its next open)", mb);
     return mb;
 }
-static void arena_retain_cap(arena_t *a) {   /* a slot arena just reset: no chunk is in use */
-    int mb = staging_retain_mb(); if (mb < 0) return;
-    VkDeviceSize cap = (VkDeviceSize)mb << 20, kept = 0, trimmed = 0;
-    if (a->reserve > cap) { trimmed += a->reserve - cap; a->reserve = cap; }
+/* Slot ownership has retired. An early trim has a release limit and leaves
+   chunks used by generic callers for the slot's ordinary reuse boundary. */
+static VkDeviceSize arena_retain_cap(arena_t *a, int mb, unsigned early_limit) {
+    if (mb < 0) return 0;
+    VkDeviceSize cap = (VkDeviceSize)mb << 20, kept = 0, trimmed = 0, released = 0;
+    if (early_limit) {
+        for (int i = 0; i < a->nchunk; i++)
+            if (a->chunks[i].general_use) kept += a->chunks[i].size;
+    } else if (a->reserve > cap) { trimmed += a->reserve - cap; a->reserve = cap; }
     int n = 0;
+    unsigned freed = 0;
     for (int i = 0; i < a->nchunk; i++) {
-        if (kept + a->chunks[i].size <= cap) { kept += a->chunks[i].size; a->chunks[n++] = a->chunks[i]; continue; }
-        trimmed += a->chunks[i].size; chunk_release(&a->chunks[i], VK_MEMORY_SLOT);
+        chunk_t *chunk = &a->chunks[i];
+        if (early_limit && chunk->general_use) { a->chunks[n++] = *chunk; continue; }
+        if (kept + chunk->size <= cap || (early_limit && freed == early_limit)) {
+            kept += chunk->size; a->chunks[n++] = *chunk; continue;
+        }
+        trimmed += chunk->size;
+        released += chunk->allocation;
+        freed++;
+        chunk_release(chunk, VK_MEMORY_SLOT);
     }
     a->nchunk = n;
     if (trimmed) {
         atomic_fetch_add_explicit(&g_staging_trims, 1, memory_order_relaxed);
         atomic_fetch_add_explicit(&g_staging_trimmed, trimmed, memory_order_relaxed);
     }
+    return released;
 }
 static slot_t g_ring[RING]; static int g_ring_next;
 #ifdef TOTK_VK_TESTS
@@ -2039,6 +2169,17 @@ uint64_t vk_test_slot_arena_bytes(void) {   /* walking owner: every slot arena's
     uint64_t bytes = 0;
     for (int i = 0; i < RING; i++) for (int c = 0; c < g_ring[i].ar.nchunk; c++) bytes += g_ring[i].ar.chunks[c].size;
     return bytes;
+}
+void vk_test_arena_memory(uint64_t slot[5], uint64_t snapshot[5], uint64_t *combined_peak) {
+    arena_memory_sample sample = arena_memory_take(0);
+    const arena_memory_class *classes[] = {&sample.slot, &sample.snapshot};
+    uint64_t *out[] = {slot, snapshot};
+    for (unsigned i = 0; i < 2; i++) {
+        const arena_memory_class *kind = classes[i];
+        out[i][0] = kind->capacity; out[i][1] = kind->allocated; out[i][2] = kind->peak;
+        out[i][3] = kind->objects; out[i][4] = kind->created;
+    }
+    *combined_peak = sample.combined_peak;
 }
 #endif
 /* Separate from the ordinary slot layout and never consulted before an
@@ -2845,11 +2986,13 @@ static void slot_begin_inner(void) {
    destroys its pools (nothing of the retired generation is in use), and grows pools again as the off policy needs.
    With TOTK_VK_DESC_STOCK_MAX_SETS the stock is capped (vk_record.h): a reset for the ceiling also destroys the pools
    past vk_desc_stock_pool_limit, at this same point. */
-static void slot_descriptors_trim(slot_t *s, int keep) {
-    if (keep >= s->ndpool) return;
+static uint32_t slot_descriptors_trim(slot_t *s, int keep) {
+    if (keep >= s->ndpool) return 0;
+    uint32_t freed = (uint32_t)(s->ndpool - keep);
     for (int i = keep; i < s->ndpool; i++) vkDestroyDescriptorPool(V.dev, s->dpools[i], NULL);
-    vk_record_primary_pools(-(int64_t)(s->ndpool - keep));
+    vk_record_primary_pools(-(int64_t)freed);
     s->ndpool = keep;
+    return freed;
 }
 #ifdef TOTK_VK_TESTS
 /* Both descriptor owners count, right before they reset or destroy a slot's pools, whether every submission that may
@@ -2884,6 +3027,7 @@ static void slot_descriptors_recycle(slot_t *s) {
     test_descriptor_pools_open((unsigned)(s - g_ring));
 #endif
     int want = vk_desc_stock_want();
+    if (want) s->desc_idle = (vk_desc_idle){0};
     if (s->dstock_on && !want) {
         vk_desc_stock_free(&s->dstock);
         vk_record_descriptor_stock_event(VK_DESC_STOCK_OFF, (uint64_t)s->ndpool);
@@ -2899,11 +3043,17 @@ static void slot_descriptors_recycle(slot_t *s) {
     } else if (want && (uint32_t)s->ndpool > limit) reason = VK_DESC_STOCK_POOL_LIMIT;   /* switched on live over the limit */
     if (reason && reason != VK_DESC_STOCK_PRESSURE && (uint32_t)keep > limit) keep = (int)limit;
     int dirty = s->dstock_on ? (s->ndpool ? s->curdpool + 1 : 0) : s->ndpool;   /* a stock rebuild: pools used since the last */
+    int idle = !want && !s->dstock_on && vk_desc_trim_idle();
+    if (idle) {
+        dirty = s->curdsets ? s->curdpool + 1 : 0;
+        keep = (int)vk_desc_idle_keep(&s->desc_idle, (uint32_t)dirty, (uint32_t)s->ndpool);
+    }
     if (dirty > keep) dirty = keep;
     for (int i = 0; i < dirty; i++) VKCHECK(vkResetDescriptorPool(V.dev, s->dpools[i], 0));
     vk_record_descriptor_primary(0, 0, (uint64_t)dirty);
     if (reason) vk_record_descriptor_stock_event((unsigned)reason, (uint64_t)(s->ndpool - keep));
-    slot_descriptors_trim(s, keep);
+    uint32_t freed = slot_descriptors_trim(s, keep);
+    if (idle) vk_record_descriptor_idle_free(1, freed);
     s->curdpool = 0; s->curdsets = 0;
     s->dstock_on = want;   /* switched on: the stock starts empty on reset pools */
 }
@@ -2932,7 +3082,11 @@ static void slot_open(slot_t *s) {
         }
         s->primary_trim_uses = s->recent_primary_peak = 0;
     }
-    arena_reset(&s->ar, 4); arena_retain_cap(&s->ar);
+    int staging_cap = s->staging_cap_mb = staging_retain_mb();
+    /* Preserve the small warm buffer before consolidating large bursts. */
+    if (staging_cap >= 0 && staging_cap <= 8) arena_retain_cap(&s->ar, staging_cap, 0);
+    arena_reset(&s->ar, 4);
+    if (staging_cap > 8) arena_retain_cap(&s->ar, staging_cap, 0);
     slot_descriptors_recycle(s);
     );
     s->oq_cur = NULL;
@@ -3002,20 +3156,93 @@ VkCommandBuffer vk_pre_cb(void) {
     }
     return g_cur->pre;
 }
-static void *arena_alloc(arena_t *a, size_t size, size_t align, VkBuffer *buf, VkDeviceSize *off) {
+static int chunk_offset(const chunk_t *chunk, VkDeviceSize size, VkDeviceSize align, VkDeviceSize *offset) {
+    VkDeviceSize at = (chunk->used + align - 1) / align * align;
+    if (at > chunk->size || size > chunk->size - at) return 0;
+    *offset = at;
+    return 1;
+}
+
+/* Runs under the recording owner, outside g_mu during destruction. Only
+   another recording owner can open or lease a completed slot. */
+static void staging_trim_completed_uploads(const slot_t *current, VkDeviceSize requested) {
+    int cap_mb = current->staging_cap_mb;
+    if (cap_mb < 0 || (!g_staging_early_trim && !g_staging_burst_trim)) return;
+    if (g_staging_burst_trim) {
+        VkDeviceSize limit = (VkDeviceSize)cap_mb << 20, used = 0;
+        for (int i = 0; i < current->ar.nchunk; i++) used += current->ar.chunks[i].size;
+        /* An upload that grows this slot beyond its warm allowance can borrow
+           the allowance of one retired slot. Ordinary warm growth keeps it. */
+        if (requested > limit || used > limit - requested) cap_mb = 0;
+    }
+    if (cap_mb && !g_staging_early_trim) return;
+    VkDeviceSize cap = (VkDeviceSize)cap_mb << 20;
+    unsigned candidates = 0;
+    for (unsigned i = 0; i < RING; i++) {
+        slot_t *slot = &g_ring[i];
+        if (slot == current) continue;
+        VkDeviceSize capacity = 0;
+        int upload = 0;
+        for (int c = 0; c < slot->ar.nchunk; c++) {
+            const chunk_t *chunk = &slot->ar.chunks[c];
+            capacity += chunk->size;
+            upload |= !chunk->general_use;
+        }
+        if (upload && capacity > cap) candidates |= 1u << i;
+    }
+    if (!candidates) return;
+    pthread_mutex_lock(&g_mu);
+    uint64_t done = atomic_load(&g_done);
+    for (unsigned i = 0; i < RING; i++) if (candidates & (1u << i)) {
+        const slot_t *slot = &g_ring[i];
+        if (slot->busy || slot->submit_busy || slot->value > done || replay_until(i)) candidates &= ~(1u << i);
+    }
+    pthread_mutex_unlock(&g_mu);
+    while (candidates) {
+        unsigned i = (unsigned)__builtin_ctz(candidates);
+        VkDeviceSize released = arena_retain_cap(&g_ring[i].ar, cap_mb, 4);
+        if (released) {
+            atomic_fetch_add_explicit(&g_staging_early_trims, 1, memory_order_relaxed);
+            atomic_fetch_add_explicit(&g_staging_early_released, released, memory_order_relaxed);
+            break;
+        }
+        candidates &= candidates - 1;
+    }
+}
+
+static void *arena_alloc_with_usage(arena_t *a, size_t size, size_t align, VkBuffer *buf, VkDeviceSize *off, int upload) {
     if (!align) align = 16;
     chunk_t *c = a->nchunk ? &a->chunks[a->nchunk - 1] : NULL;
-    VkDeviceSize at = c ? (c->used + align - 1) / align * align : 0;
-    if (!c || at + size > c->size) {
-        /* a free chunk (all are reset when the arena is) is used before a new one is made */
+    VkDeviceSize at = 0;
+    if (!c || !chunk_offset(c, size, align, &at)) {
         int found = -1;
-        for (int i = 0; i < a->nchunk - 1 && found < 0; i++) if (!a->chunks[i].used && a->chunks[i].size >= size) found = i;
-        if (found >= 0) { chunk_t tmp = a->chunks[found]; a->chunks[found] = a->chunks[a->nchunk - 1]; a->chunks[a->nchunk - 1] = tmp; c = &a->chunks[a->nchunk - 1]; at = 0; }
-        else {
+        if (a->nchunk > 1) pthread_once(&arena_tails_once, arena_tails_init);
+        for (int i = 0; i < a->nchunk - 1; i++) {
+            const chunk_t *candidate = &a->chunks[i];
+            if ((arena_tails_on || !candidate->used) && chunk_offset(candidate, size, align, &at)) {
+                found = i;
+                break;
+            }
+        }
+        if (found >= 0) {
+            chunk_t ready = a->chunks[found];
+            a->chunks[found] = *c;
+            *c = ready;
+            if (ready.used) {
+                unsigned kind = a->min != 0;
+                atomic_fetch_add_explicit(&arena_tail_reuses[kind], 1, memory_order_relaxed);
+                atomic_fetch_add_explicit(&arena_tail_bytes[kind], size, memory_order_relaxed);
+            }
+        } else {
+            if (upload) staging_trim_completed_uploads(g_cur, size);
             uint64_t compact_start = a->reserve ? host_now_ns() : 0;
+            VkDeviceSize min = a->min;
+            if (!min) {
+                int cap = g_cur->staging_cap_mb;
+                min = (VkDeviceSize)(!a->nchunk && cap > 0 && cap < 8 ? cap : 8) << 20;
+            }
             if (a->nchunk == a->capchunk) { a->capchunk = a->capchunk ? 2 * a->capchunk : 8; a->chunks = VK_REALLOC(a->chunks, (size_t)a->capchunk * sizeof *a->chunks); }
             c = &a->chunks[a->nchunk++]; memset(c, 0, sizeof *c);
-            VkDeviceSize min = a->min ? a->min : (8u << 20);
             if (a->reserve > min) min = a->reserve;
             a->reserve = 0;
             c->size = size > min ? (size + 0xffff) & ~(VkDeviceSize)0xffff : min;
@@ -3025,9 +3252,12 @@ static void *arena_alloc(arena_t *a, size_t size, size_t align, VkBuffer *buf, V
             VkMemoryRequirements req; vkGetBufferMemoryRequirements(V.dev, c->buf, &req);
             int t = pick_host_type(req.memoryTypeBits);
             VkMemoryAllocateInfo mai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size, .memoryTypeIndex = (uint32_t)t};
-            VkResult result = vk_memory_allocate(&mai, &c->mem, a->min ? VK_MEMORY_SNAPSHOT : VK_MEMORY_SLOT);
+            vk_memory_purpose purpose = a->min ? VK_MEMORY_SNAPSHOT : VK_MEMORY_SLOT;
+            VkResult result = vk_memory_allocate(&mai, &c->mem, purpose);
             if (result) DIE("arena vkAllocateMemory failed: %d; buffer %llu, allocation %llu bytes, memory type %d, %s arena",
                 result, (unsigned long long)c->size, (unsigned long long)req.size, t, a->min ? "snapshot" : "slot");
+            c->allocation = req.size;
+            arena_memory_update(c, purpose, 1);
             VKCHECK(vkBindBufferMemory(V.dev, c->buf, c->mem, 0));
             result = vkMapMemory(V.dev, c->mem, 0, VK_WHOLE_SIZE, 0, (void **)&c->ptr);
             if (result) DIE("arena vkMapMemory failed: %d; allocation %llu bytes, memory type %d, %s arena",
@@ -3036,13 +3266,21 @@ static void *arena_alloc(arena_t *a, size_t size, size_t align, VkBuffer *buf, V
             if (compact_start) arena_compact_ns[a->min != 0] += host_now_ns() - compact_start;
         }
     }
+    if ((g_staging_early_trim || g_staging_burst_trim) && !upload) c->general_use = 1;
     c->used = at + size;
     *buf = c->buf; *off = at;
     return c->ptr + at;
 }
+static void *arena_alloc(arena_t *a, size_t size, size_t align, VkBuffer *buf, VkDeviceSize *off) {
+    return arena_alloc_with_usage(a, size, align, buf, off, 0);
+}
 void *vk_transient(size_t size, size_t align, VkBuffer *buf, VkDeviceSize *off) {
     if (!g_cur) slot_begin();
     return arena_alloc(&g_cur->ar, size, align, buf, off);
+}
+void *vk_texture_staging(size_t size, VkBuffer *buf, VkDeviceSize *off) {
+    if (!g_cur) slot_begin();
+    return arena_alloc_with_usage(&g_cur->ar, size, 16, buf, off, 1);
 }
 #define DPOOL_SETS VK_DESC_PRIMARY_POOL_SETS
 /* Allocates count (1..VK_DESC_STOCK_BATCH) sets from slot s, fewer near the end of a pool; never fewer than one. */
@@ -3068,10 +3306,16 @@ static uint32_t slot_alloc_sets(void *owner, VkDescriptorSetLayout layout, uint3
             if (count > 1) { count /= 2; continue; }   /* large layouts may fit fewer than a whole batch */
             if (s->curdpool + 1 < s->ndpool) { s->curdpool++; s->curdsets = 0; continue; }
         }
-        VkDescriptorPoolCreateInfo pci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = DPOOL_SETS, .poolSizeCount = VK_DESC_POOL_TYPES, .pPoolSizes = vk_desc_pool_sizes};
         if (s->ndpool == s->capdpool) { s->capdpool = s->capdpool ? 2 * s->capdpool : 4; s->dpools = VK_REALLOC(s->dpools, (size_t)s->capdpool * sizeof *s->dpools); }
-        if (fresh) break;   /* a set that does not fit an empty pool */
-        VKCHECK(vkCreateDescriptorPool(V.dev, &pci, NULL, &s->dpools[s->ndpool++]));
+        if (fresh) {
+            if (fresh == 1 && vk_desc_compact_pools()) {
+                vkDestroyDescriptorPool(V.dev, s->dpools[s->curdpool], NULL);
+                VKCHECK(vk_desc_pool_create(DPOOL_SETS, 1, &s->dpools[s->curdpool]));
+                fresh = 2; continue;
+            }
+            break;
+        }
+        VKCHECK(vk_desc_pool_create(DPOOL_SETS, 0, &s->dpools[s->ndpool++]));
         HK_ADD(dpools, 1); vk_record_primary_pools(1);
         s->curdpool = s->ndpool - 1; s->curdsets = 0; fresh = 1;
     }
@@ -3962,7 +4206,7 @@ static unsigned lag_producer_bucket(uint64_t window) {
     return (unsigned)(window ^ (window >> 12) ^ (window >> 24)) & (LAG_PRODUCER_BUCKETS - 1);
 }
 static void lag_producer_changed(uint64_t address, uint64_t size) {
-    if (!vk_lag_capture_on()) return;
+    if (!vk_upload_partial_on && !vk_lag_capture_on()) return;
     uint64_t revision = ++g_lag_producer_revision, hi = address + size;
     if (hi < address) hi = UINT64_MAX;
     g_lag_producer_changes[revision % LAG_PRODUCER_CHANGES] =
@@ -4449,6 +4693,18 @@ static int lag_original_pending(uint64_t address, uint64_t size) {
     *m = (__typeof__(*m)){address, size, g_lag_producer_revision, ticket, spans, lifetime, done, pending};
     return pending;
 }
+/* Recording-owner only. A writer that can still execute after the upload's
+   CPU snapshot makes the new snapshot ineligible for a later partial update. */
+uint64_t vk_upload_guest_revision(uint64_t address, uint64_t size, uint64_t previous, int *unchanged) {
+    *unchanged = 0;
+    if (!size || size > UINT64_MAX - address || ub_address(address, size) != address ||
+        lag_original_pending(address, size)) return 0;
+    *unchanged = previous && lag_producer_unchanged(previous, address, size);
+    return g_lag_producer_revision;
+}
+void vk_upload_guest_landed(uint64_t address, uint64_t size) {
+    lag_producer_changed(ub_address(address, size), size);
+}
 #ifdef TOTK_VK_TESTS
 static int lag_test_collect_bench(void);
 /* Standalone host fixture: exercise the production query against the pre-index scalar oracle,
@@ -4668,7 +4924,7 @@ static void gpu_write_inner(uint64_t a, uint64_t n, int guard) {
 #endif
     if (guard) lag_guard_mark(a, n, NVN_DIRTY_LAG_WRITABLE | NVN_DIRTY_LAG_GPU);
     a = physical;
-    if (!snap_on() && !vk_lag_capture_on() && !replay) return;
+    if (!vk_upload_partial_on && !snap_on() && !vk_lag_capture_on() && !replay) return;
     pthread_mutex_lock(&g_gw_mu);
     gw_add(a, a + n);
     pthread_mutex_unlock(&g_gw_mu);
@@ -6498,23 +6754,51 @@ void vk_mem_report(void) {
             (unsigned long long)maps, (unsigned long long)bytes);
     }
     vk_wb_alias_report("periodic");
-    uint64_t chunk = 0, nchunk = 0, ndp = 0, posts = 0;
-    for (int i = 0; i < RING; i++) { slot_t *s = &g_ring[i]; nchunk += (uint64_t)s->ar.nchunk; ndp += (uint64_t)s->ndpool; posts += (uint64_t)s->cap; for (int c = 0; c < s->ar.nchunk; c++) chunk += s->ar.chunks[c].size; }
-    uint64_t slot_chunks = chunk;
-    for (int i = 0; i < SNAP_ARENAS; i++) { nchunk += (uint64_t)g_sar[i].ar.nchunk; for (int c = 0; c < g_sar[i].ar.nchunk; c++) chunk += g_sar[i].ar.chunks[c].size; }
+    uint64_t ndp = 0, posts = 0;
+    for (int i = 0; i < RING; i++) { ndp += (uint64_t)g_ring[i].ndpool; posts += (uint64_t)g_ring[i].cap; }
+    arena_memory_sample arenas = arena_memory_take(1);
+    uint64_t chunk = arenas.slot.capacity + arenas.snapshot.capacity;
+    uint64_t nchunk = arenas.slot.objects + arenas.snapshot.objects;
     uint64_t recorder[4]; vk_record_memory(recorder);
     LOGV("memory recording: slot/snapshot arenas retained %.1f/%.1f MiB; draw packet slabs %.1f MiB, descriptor input slabs %.1f MiB; worker secondary buffers %llu, descriptor pools %llu (driver bytes not counted)",
-        slot_chunks / 1048576.0, (chunk - slot_chunks) / 1048576.0, recorder[0] / 1048576.0, recorder[1] / 1048576.0,
+        arenas.slot.capacity / 1048576.0, arenas.snapshot.capacity / 1048576.0, recorder[0] / 1048576.0, recorder[1] / 1048576.0,
         (unsigned long long)recorder[2], (unsigned long long)recorder[3]);
     LOGV("memory staging retention: cap %d MiB per slot (-1: none), trims %llu, %.1f MiB not retained (TOTK_VK_STAGING_RETAIN_MB)",
         staging_retain_mb(), (unsigned long long)atomic_load_explicit(&g_staging_trims, memory_order_relaxed),
         atomic_load_explicit(&g_staging_trimmed, memory_order_relaxed) / 1048576.0);
+    if (g_staging_early_trim || g_staging_burst_trim)
+        LOGV("[arena-early-trim] sub=%llu trims=%llu released_bytes=%llu burst_policy=%d",
+            (unsigned long long)vk_submit_serial(),
+            (unsigned long long)atomic_load_explicit(&g_staging_early_trims, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&g_staging_early_released, memory_order_relaxed), g_staging_burst_trim);
+    LOGV("[arena-peaks] sub=%llu slot_allocated=%llu slot_peak=%llu snapshot_allocated=%llu snapshot_peak=%llu combined_peak=%llu slot_created=%llu snapshot_created=%llu",
+        (unsigned long long)vk_submit_serial(), (unsigned long long)arenas.slot.allocated,
+        (unsigned long long)arenas.slot.peak, (unsigned long long)arenas.snapshot.allocated,
+        (unsigned long long)arenas.snapshot.peak, (unsigned long long)arenas.combined_peak,
+        (unsigned long long)arenas.slot.created, (unsigned long long)arenas.snapshot.created);
+    LOGV("[arena-tail-reuse] slot_count=%llu slot_bytes=%llu snapshot_count=%llu snapshot_bytes=%llu",
+        (unsigned long long)atomic_load_explicit(&arena_tail_reuses[0], memory_order_relaxed),
+        (unsigned long long)atomic_load_explicit(&arena_tail_bytes[0], memory_order_relaxed),
+        (unsigned long long)atomic_load_explicit(&arena_tail_reuses[1], memory_order_relaxed),
+        (unsigned long long)atomic_load_explicit(&arena_tail_bytes[1], memory_order_relaxed));
     uint64_t primary[2]; primary_memory(primary);
     LOGV("memory primary command buffers: retained %llu, reclaimed %llu; retired-only trim after32 uses, warm floor256/slot (driver-private BO bytes not observable)",
         (unsigned long long)primary[0], (unsigned long long)primary[1]);
     uint64_t pn, pb; gpu_pool_totals(&pn, &pb);
+    uint64_t shmem_bytes;
+    if (runtime_guest_shmem_allocated && runtime_guest_shmem_allocated(&shmem_bytes)) {
+        uint64_t discard[3];
+        pthread_mutex_lock(&g_pool_mu);
+        memcpy(discard, g_pool_shmem_discard, sizeof discard);
+        pthread_mutex_unlock(&g_pool_mu);
+        guest_shmem_scan();
+        LOGV("[guest-shmem] backing_bytes=%llu sparse_copy_bytes=%llu punched_range_bytes=%llu preserved_alias_bytes=%llu punch_errors=%llu",
+             (unsigned long long)shmem_bytes,
+             (unsigned long long)atomic_load_explicit(&g_pool_shmem_copy_bytes, memory_order_relaxed),
+             (unsigned long long)discard[0], (unsigned long long)discard[1], (unsigned long long)discard[2]);
+    }
     uint64_t r[8]; vk_res_mem(r);
-    LOGV("memory image blocks: used/free %.3f/%.3f MiB (empty blocks retained for reuse)",
+    LOGV("memory image blocks: used/free %.3f/%.3f MiB in currently allocated blocks",
         r[7] / 1048576.0, (r[0] - r[7]) / 1048576.0);
 #ifdef __GLIBC__
     struct mallinfo2 mi = mallinfo2();
