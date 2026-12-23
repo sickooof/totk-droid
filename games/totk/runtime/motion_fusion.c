@@ -32,6 +32,7 @@ static int from[3] = {0, 1, 2};
 static double sign[3] = {1, 1, 1}, det = 1;
 static double deadzone = -1;   /* rad/s; -1 until read from TOTK_GYRO_DEADZONE */
 static double deadzone_default;   /* deg/s, when TOTK_GYRO_DEADZONE is unset */
+static double gyro_sens = 1.0;    /* runtime gyro sensitivity multiplier */
 
 /* TOTK_GYRO_AXES: reference axis i = sign * controller axis from[i]. 0 if unset, -1 if malformed. */
 int runtime_motion_axes(const char *spec) {
@@ -103,7 +104,7 @@ void runtime_motion_feed(const double raw_acc[3], const double raw_gyro[3], uint
         if (e) fprintf(stderr, "[gyro] dead zone %.2f deg/s (TOTK_GYRO_DEADZONE)\n", v);
     }
     double rate = norm3(gyro), keep = rate > deadzone ? (rate - deadzone) / rate : 0;
-    for (int i = 0; i < 3; i++) gyro[i] *= keep;
+    for (int i = 0; i < 3; i++) gyro[i] *= keep * gyro_sens;
     double dt = last_ns && now > last_ns ? (now - last_ns) / 1e9 : 0.004;
     if (dt > 0.05) dt = 0.004;   /* a gap (sensors were off, the app was in the background): no integration across it */
     last_ns = now; live = 1;
@@ -142,4 +143,10 @@ int runtime_motion_read(RuntimeMotionState *out, int max) {
 void runtime_motion_start(void) { pthread_mutex_lock(&lock); restart = 1; pthread_mutex_unlock(&lock); }
 /* The dead zone in deg/s when TOTK_GYRO_DEADZONE is unset: the HID reader sets 1.2, a GameController controller 0. */
 void runtime_motion_deadzone_default(double deg) { pthread_mutex_lock(&lock); deadzone_default = deg; deadzone = -1; pthread_mutex_unlock(&lock); }
+void runtime_motion_set_tuning(double sens, double deadzone_deg) {
+    pthread_mutex_lock(&lock);
+    if (sens >= 0.05 && sens <= 5.0) gyro_sens = sens;
+    if (deadzone_deg >= 0.0 && deadzone_deg <= 20.0) deadzone = deadzone_deg * M_PI / 180.0;
+    pthread_mutex_unlock(&lock);
+}
 void runtime_motion_live(int on) { pthread_mutex_lock(&lock); live = on; if (on) restart = 1; pthread_mutex_unlock(&lock); }

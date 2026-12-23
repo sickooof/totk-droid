@@ -89,7 +89,7 @@ public final class TouchOverlay implements InputManager.InputDeviceListener {
         final TouchView v = new TouchView(activity);
         v.setController(controllerConnected());
         v.displayHook = () -> TouchDisplay.open(activity);
-        v.aimHook = () -> TouchSettings.open(activity, v::reloadAim);
+        v.aimHook = () -> TouchSettings.open(activity, v::reloadAim, v::toggleEditMode);
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -140,6 +140,7 @@ final class TouchNative {
     static native void nativeSet(long buttons, int lx, int ly, int rx, int ry);
     static native void nativeAim(float sx, float sy, float dt);
     static native void nativeDirectAim(float yawDegrees, float pitchDegrees);
+    static native void nativeGyro(boolean enabled, float sens, float deadzoneDeg);
     static native void nativeAspect(float ratio);
     static native void nativeAnchor(int mode);
 }
@@ -176,6 +177,9 @@ final class TouchSettings {
         new P("txtOp", "Text and icon opacity (%)", 10f, 100f, 100f, 5f),
         new P("stickSensX", "Virtual right-stick sensitivity X", 0.2f, 4f, 1f, 0.05f),
         new P("stickSensY", "Virtual right-stick sensitivity Y", 0.2f, 4f, 1f, 0.05f),
+        new P("rstickDz", "Right joystick deadzone", 0.02f, 0.30f, 0.08f, 0.01f),
+        new P("gyroSens", "Gyro sensitivity", 0.2f, 3.0f, 1.0f, 0.05f),
+        new P("gyroDz", "Gyro deadzone (deg/s)", 0f, 10f, 0.6f, 0.2f),
     };
 
     static SharedPreferences prefs(Context c) {
@@ -190,9 +194,15 @@ final class TouchSettings {
     private static CheckBox check(
             Context a, SharedPreferences sp, String key,
             String label, Runnable changed) {
+        return check(a, sp, key, false, label, changed);
+    }
+
+    private static CheckBox check(
+            Context a, SharedPreferences sp, String key, boolean defVal,
+            String label, Runnable changed) {
         CheckBox c = new CheckBox(a);
         c.setText(label);
-        c.setChecked(sp.getBoolean(key, false));
+        c.setChecked(sp.getBoolean(key, defVal));
         c.setOnCheckedChangeListener((b, on) -> {
             sp.edit().putBoolean(key, on).apply();
             changed.run();
@@ -201,6 +211,10 @@ final class TouchSettings {
     }
 
     static void open(Activity a, Runnable changed) {
+        open(a, changed, null);
+    }
+
+    static void open(Activity a, Runnable changed, Runnable onEditLayout) {
         SharedPreferences sp = prefs(a);
         int pad = (int) (12 * a.getResources().getDisplayMetrics().density);
 
@@ -236,15 +250,16 @@ final class TouchSettings {
             col.addView(bar);
         }
 
-        col.addView(check(a, sp, "invertY", "Invert vertical aim", changed));
-        col.addView(check(a, sp, "joystick",
-                "Right side: joystick instead of touch aim", changed));
+        col.addView(check(a, sp, "invertY", false, "Invert vertical aim", changed));
+        col.addView(check(a, sp, "showRStick", true, "Show Right Virtual Joystick", changed));
+        col.addView(check(a, sp, "swipeLook", true, "Empty-space swipe-to-look (coexists with R-Stick)", changed));
+        col.addView(check(a, sp, "gyroEnabled", true, "Enable Gyro aiming (coexists with touch camera)", changed));
 
         ScrollView sv = new ScrollView(a);
         sv.addView(col);
 
-        new AlertDialog.Builder(a)
-                .setTitle("Touch aim")
+        AlertDialog.Builder builder = new AlertDialog.Builder(a)
+                .setTitle("Touch & Camera")
                 .setView(sv)
                 .setPositiveButton("Done", null)
                 .setNeutralButton("Reset", (d, w) -> {
@@ -252,10 +267,16 @@ final class TouchSettings {
                     for (P p : PARAMS) e.remove(p.key);
                     e.remove("invertY");
                     e.remove("joystick");
+                    e.remove("showRStick");
+                    e.remove("swipeLook");
+                    e.remove("gyroEnabled");
                     e.apply();
                     changed.run();
-                })
-                .show();
+                });
+        if (onEditLayout != null) {
+            builder.setNegativeButton("Edit Layout", (d, w) -> onEditLayout.run());
+        }
+        builder.show();
     }
 }
 

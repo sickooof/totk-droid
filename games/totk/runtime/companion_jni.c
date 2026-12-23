@@ -31,12 +31,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "mod_menu_android.h"
 void runtime_android_present_transform_hint(uint64_t epoch, int hint);
 void Java_com_aure_totk_touch_TouchNative_nativeSet(JNIEnv *env, jclass cls, jlong buttons, jint lx, jint ly, jint rx, jint ry);
 void Java_com_aure_totk_touch_TouchNative_nativeAim(JNIEnv *env, jclass cls, jfloat sx, jfloat sy, jfloat dt);
 void Java_com_aure_totk_touch_TouchNative_nativeAspect(JNIEnv *env, jclass cls, jfloat ratio);
 void Java_com_aure_totk_touch_TouchNative_nativeAnchor(JNIEnv *env, jclass cls, jint mode);
 void Java_com_aure_totk_touch_TouchNative_nativeDirectAim(JNIEnv *env, jclass cls, jfloat yaw, jfloat pitch);
+void Java_com_aure_totk_touch_TouchNative_nativeGyro(JNIEnv *env, jclass cls, jboolean enabled, jfloat sens, jfloat deadzone_deg);
 
 static void JNICALL native_present_transform_hint(JNIEnv *env, jclass cls, jlong epoch, jint hint) {
     (void)env; (void)cls;
@@ -115,8 +117,28 @@ static int game_write(uint64_t a, const void *src, size_t n) {
     return 1;
 }
 static uint64_t now_ms(void) { return runtime_now_ns() / 1000000u; }
-static void set_pending(int on) { atomic_store_explicit(&runtime_companion_pending, on, memory_order_release); }
-static void frame_end_tick(uint64_t frame) { companion_tick((uintptr_t)runtime_module_base("main"), frame); }
+static _Atomic int companion_want_pending;
+static _Atomic int mod_menu_want_pending;
+static void sync_pending(void) {
+    int on = atomic_load_explicit(&companion_want_pending, memory_order_relaxed) ||
+             atomic_load_explicit(&mod_menu_want_pending, memory_order_relaxed);
+    atomic_store_explicit(&runtime_companion_pending, on, memory_order_release);
+}
+static void set_pending(int on) {
+    atomic_store_explicit(&companion_want_pending, on ? 1 : 0, memory_order_relaxed);
+    sync_pending();
+}
+static void mod_menu_set_pending(int on) {
+    atomic_store_explicit(&mod_menu_want_pending, on ? 1 : 0, memory_order_relaxed);
+    sync_pending();
+}
+static void frame_end_tick(uint64_t frame) {
+    uintptr_t main_base = (uintptr_t)runtime_module_base("main");
+    if (atomic_load_explicit(&companion_want_pending, memory_order_acquire))
+        companion_tick(main_base, frame);
+    if (atomic_load_explicit(&mod_menu_want_pending, memory_order_acquire))
+        mod_menu_tick(main_base, frame);
+}
 static void actions_init(void) {   /* JNI_OnLoad: before any snapshot or request */
     static const CompanionEnv env = {guest_read, game_call, game_call_f, game_write, runtime_fs_save_busy, now_ms, set_pending};
     companion_actions_init(&env);
@@ -258,11 +280,28 @@ __attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM *vm, void *reserve
                 {"nativeAspect", "(F)V", (void *)Java_com_aure_totk_touch_TouchNative_nativeAspect},
                 {"nativeAnchor", "(I)V", (void *)Java_com_aure_totk_touch_TouchNative_nativeAnchor},
                 {"nativeDirectAim", "(FF)V", (void *)Java_com_aure_totk_touch_TouchNative_nativeDirectAim},
+                {"nativeGyro", "(ZFF)V", (void *)Java_com_aure_totk_touch_TouchNative_nativeGyro},
             };
             if ((*env)->RegisterNatives(env, tc, touch_methods, sizeof touch_methods / sizeof *touch_methods)) {
                 (*env)->ExceptionClear(env); fprintf(stderr, "[touch] RegisterNatives failed\n");
             }
         } else { (*env)->ExceptionClear(env); fprintf(stderr, "[touch] TouchNative class not found\n"); }
+    }
+    {   /* in-game floating MOD menu bridge */
+        jclass mc = (*env)->FindClass(env, "com/aure/totk/modmenu/ModMenuNative");
+        if (mc) {
+            static const JNINativeMethod mod_methods[] = {
+                {"nativeConfigureOffsets", "(Ljava/lang/String;)Ljava/lang/String;", (void *)mod_menu_native_configure_offsets},
+                {"nativeSnapshot", "()Ljava/lang/String;", (void *)mod_menu_native_snapshot},
+                {"nativeAddRupees", "(IZ)Ljava/lang/String;", (void *)mod_menu_native_add_rupees},
+                {"nativeAddItem", "(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;", (void *)mod_menu_native_add_item},
+                {"nativeSetLocks", "(ZZZZZZ)Ljava/lang/String;", (void *)mod_menu_native_set_locks},
+                {"nativeSetTweaks", "(IZZZ)Ljava/lang/String;", (void *)mod_menu_native_set_tweaks},
+            };
+            if ((*env)->RegisterNatives(env, mc, mod_methods, sizeof mod_methods / sizeof *mod_methods)) {
+                (*env)->ExceptionClear(env); fprintf(stderr, "[modmenu] RegisterNatives failed\n");
+            }
+        } else { (*env)->ExceptionClear(env); }
     }
     return JNI_VERSION_1_6;
 }

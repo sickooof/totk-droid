@@ -1,0 +1,118 @@
+{
+  "title_id": "0100F2C0115B6000",
+  "display_version": "1.4.3",
+  "build_id": "277178B7DBA1B6D4",
+  "note": "Offsets already verified in the repository are marked verified=true and match companion_snapshot.c / companion_actions.c guards. Unverified hooks are intentionally stubbed (verified=false, address=null) so verified 1.4.3 offsets can be dropped in without rewriting UI code.",
+  "verified_runtime": {
+    "gdm_slot": "0x3ad66b0",
+    "pouch_slot": "0x3a81678",
+    "pouch_part_offset": "0x188",
+    "player_slot": "0x3add238",
+    "player_state_slot": "0x3a82e70",
+    "battery_owned_flag_hash": "0x613f16d",
+    "fn_component": "0x89f9b0",
+    "fn_battery_type": "0xc1ee50",
+    "fn_flag_bool": "0x3d01a0",
+    "fn_battery_refill": "0x1fa4fec"
+  },
+  "hooks": {
+    "rupees_read": {
+      "verified": true,
+      "kind": "gamedata_int",
+      "flag": "PlayerStatus.CurrentRupee",
+      "max_value": 999999,
+      "notes": "Read live via companion_snapshot GameData T_INT lookup."
+    },
+    "rupees_write": {
+      "verified": false,
+      "kind": "gamedata_or_fn",
+      "flag": "PlayerStatus.CurrentRupee",
+      "address": null,
+      "value_type": "int32",
+      "max_value": 999999,
+      "notes": "Stubbed: drop verified 1.4.3 GameData setInt function offset or committed entry write policy here."
+    },
+    "item_add": {
+      "verified": false,
+      "kind": "pouch_fn",
+      "address": null,
+      "notes": "Stubbed: drop verified 1.4.3 PouchMgr add-item function offset and prologue SHA-256 here."
+    },
+    "health_lock": {
+      "verified": false,
+      "kind": "tick_write",
+      "read_flags": ["PlayerStatus.Life", "PlayerStatus.MaxLife"],
+      "address": null,
+      "value_type": "int32",
+      "notes": "Stubbed: PlayerStatus.Life/MaxLife are readable via GameData; live actor/heart refill hook offset for 1.4.3 is unverified."
+    },
+    "no_gloom": {
+      "verified": false,
+      "kind": "tick_or_patch",
+      "read_flag": "PlayerStatus.BreakLife",
+      "address": null,
+      "patch_bytes": null,
+      "notes": "Stubbed: PlayerStatus.BreakLife is readable via GameData; 1.4.3 gloom-break bypass patch is unverified."
+    },
+    "stamina_lock": {
+      "verified": false,
+      "kind": "tick_write",
+      "read_flags": ["PlayerStatus.MaxStamina", "PlayerStatus.ExtraStamina"],
+      "address": null,
+      "value_type": "float",
+      "notes": "Stubbed: drop verified 1.4.3 live player stamina offset/pointer chain here."
+    },
+    "battery_lock": {
+      "verified": true,
+      "kind": "tick_call",
+      "flag_hash": "0x613f16d",
+      "fn_refill": "0x1fa4fec",
+      "notes": "Verified in companion_actions.c: checks BATTERY_OWNED and calls F_REFILL(battery, 1) on frame-end tick when SHA-256 prologue guard passes."
+    },
+    "unbreakable_weapons": {
+      "verified": false,
+      "kind": "tick_or_patch",
+      "address": null,
+      "patch_bytes": null,
+      "notes": "Stubbed: drop verified 1.4.3 held weapon/bow/shield durability code patch or actor offset here."
+    },
+    "zonai_device_durability": {
+      "verified": false,
+      "kind": "code_patch",
+      "address": null,
+      "patch_bytes": null,
+      "notes": "Stubbed: drop verified 1.4.3 Zonai device lifetime/wing timer code patch here."
+    },
+    "damage_multiplier": {
+      "verified": false,
+      "kind": "code_patch",
+      "multipliers": [1, 2, 5, 10, 30],
+      "address": null,
+      "patch_bytes": null,
+      "notes": "Stubbed: drop verified 1.4.3 player attack damage multiplier hook/patch here."
+    },
+    "swim_speed_2x": {
+      "verified": false,
+      "kind": "float_or_patch",
+      "address": null,
+      "value": 2.0,
+      "notes": "Stubbed: drop verified 1.4.3 swim speed multiplier offset/patch here."
+    },
+    "high_jump": {
+      "verified": false,
+      "kind": "float_or_patch",
+      "address": null,
+      "notes": "Stubbed: drop verified 1.4.3 jump impulse/height offset/patch here."
+    },
+    "fast_glide": {
+      "verified": false,
+      "kind": "float_or_patch",
+      "address": null,
+      "notes": "Stubbed: drop verified 1.4.3 paraglider horizontal speed offset/patch here."
+    }
+  },
+  "map_teleport_locations": {
+    "live_patch_supported": false,
+    "note": "All Map & Teleport Locations should be applied via a pre-unlocked save file (slot_00 / slot_01) rather than a live runtime memory patch."
+  }
+}

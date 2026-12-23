@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 public final class TotkActivity extends NativeActivity {
     private PresentationController companion;
     private com.aure.totk.touch.TouchOverlay touch;
+    private com.aure.totk.modmenu.ModMenuOverlay modMenu;
     private BootProgress bootProgress;
     /** Copies the saves to the player's save folder after each in-game save (null when no folder is set). */
     private SaveMirror.Watcher saves;
@@ -202,6 +203,7 @@ public final class TotkActivity extends NativeActivity {
         ExitNotice.attach(this);
         super.onCreate(state);
         touch = new com.aure.totk.touch.TouchOverlay(this);
+        modMenu = new com.aure.totk.modmenu.ModMenuOverlay(this);
         registerGameMenuBack();
         // NativeActivity synchronously loads totk.env in ANativeActivity_onCreate.
         // Query only after super, before constructing a controller or display listener.
@@ -262,6 +264,10 @@ public final class TotkActivity extends NativeActivity {
     }
     public void showGameMenu() {
         if (!resumed || gameMenuOpen || isFinishing()) return;
+        if (modMenu != null && modMenu.isOpen()) {
+            modMenu.dismiss();
+            return;
+        }
         gameMenuOpen = true;
         try { SetupActivity.openOnGame(this); }
         catch (RuntimeException unavailable) {
@@ -304,6 +310,7 @@ public final class TotkActivity extends NativeActivity {
     @Override protected void onResume() {
         super.onResume();
         if (touch != null) touch.resume();
+        if (modMenu != null) modMenu.resume();
         resumed = true;
         gameMenuOpen = false;
         if (displaySleep != null) displaySleep.refresh();
@@ -349,6 +356,7 @@ public final class TotkActivity extends NativeActivity {
         }
     }
     @Override protected void onPause() {
+        if (modMenu != null) modMenu.pause();
         if (touch != null) touch.pause();
         resumed = false;
         bootProgress.pause();
@@ -365,6 +373,7 @@ public final class TotkActivity extends NativeActivity {
         super.onStop();
     }
     @Override protected void onDestroy() {
+        if (modMenu != null) { modMenu.close(); modMenu = null; }
         if (touch != null) { touch.close(); touch = null; }
         if (displaySleep != null) { displaySleep.close(); displaySleep = null; }
         exitNotice.pause();

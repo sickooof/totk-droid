@@ -1,7 +1,8 @@
 /* Touch overlay input (touchmod).
    TouchOverlay.java reports held buttons and sticks (nativeSet),
-   conventional aim stick (nativeAim), and direct camera angles
-   (nativeDirectAim). Natives are registered by hand in companion_jni.c. */
+   conventional right-stick aim (nativeAim), direct camera angles
+   (nativeDirectAim), and live gyro tuning/mute (nativeGyro).
+   Natives are registered by hand in companion_jni.c. */
 #pragma once
 
 #include <time.h>
@@ -9,6 +10,7 @@
 #include <stdint.h>
 #include <pthread.h>
 #include <jni.h>
+#include "runtime.h"
 
 static pthread_mutex_t g_touch_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_touch_buttons, g_touch_edges;
@@ -16,6 +18,7 @@ static int32_t g_touch_axes[4];
 
 static double g_aim_sx, g_aim_sy, g_aim_dt;
 static int32_t g_aim_last[2];
+static uint64_t g_aim_last_ns;
 
 /* Direct camera-angle input is kept separate from the right stick. */
 static double g_direct_yaw, g_direct_pitch;
@@ -28,6 +31,13 @@ static uint64_t touch_monotonic_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static int32_t touch_clamp_axis(double v) {
+    if (!(v == v)) return 0;
+    if (v > 32767.0) return 32767;
+    if (v < -32767.0) return -32767;
+    return (int32_t)v;
 }
 
 __attribute__((visibility("default")))
@@ -55,9 +65,19 @@ void Java_com_aure_totk_touch_TouchNative_nativeAim(
     (void)cls;
 
     pthread_mutex_lock(&g_touch_mu);
-    g_aim_sx += (double)sx * dt;
-    g_aim_sy += (double)sy * dt;
-    g_aim_dt += dt;
+    if (dt > 0.0f) {
+        g_aim_sx += (double)sx * dt;
+        g_aim_sy += (double)sy * dt;
+        g_aim_dt += dt;
+        g_aim_last_ns = touch_monotonic_ns();
+    } else {
+        g_aim_sx = 0.0;
+        g_aim_sy = 0.0;
+        g_aim_dt = 0.0;
+        g_aim_last[0] = 0;
+        g_aim_last[1] = 0;
+        g_aim_last_ns = 0;
+    }
     pthread_mutex_unlock(&g_touch_mu);
 }
 
@@ -75,14 +95,6 @@ void Java_com_aure_totk_touch_TouchNative_nativeDirectAim(
     pthread_mutex_unlock(&g_touch_mu);
 }
 
-/*
- * Called by the free-orbit camera hook.
- * Returns accumulated direct-angle deltas and clears them atomically
- * with respect to incoming touch updates.
- *
- * Input expires after 150 ms so a stale drag cannot keep rotating
- * the camera after the overlay stops sending updates.
- */
 int runtime_touch_direct_consume(float *yaw, float *pitch) {
     int valid = 0;
 
@@ -127,22 +139,33 @@ void Java_com_aure_totk_touch_TouchNative_nativeAnchor(
     runtime_ui_anchor = mode ? 1 : 0;
 }
 
+/* Live gyro toggle & tuning: keeps right-stick touch input independent (never locks out rx/ry). */
+__attribute__((visibility("default")))
+void Java_com_aure_totk_touch_TouchNative_nativeGyro(
+        JNIEnv *env, jclass cls, jboolean enabled, jfloat sens, jfloat deadzone_deg) {
+    (void)env;
+    (void)cls;
+    runtime_hid_feedback_flag("gyro", enabled ? 1 : 0);
+    runtime_motion_set_tuning((double)sens, (double)deadzone_deg);
+}
+
 static int32_t touch_pick(int32_t a, int32_t b) {
     return (b < 0 ? -b : b) > (a < 0 ? -a : a) ? b : a;
 }
 
 static void touch_merge(RuntimeGamepadState *out) {
+    uint64_t now = touch_monotonic_ns();
     pthread_mutex_lock(&g_touch_mu);
 
-    if (g_aim_dt > 0) {
-        g_aim_last[0] =
-                (int32_t)(g_aim_sx / g_aim_dt * 32767.0);
-        g_aim_last[1] =
-                (int32_t)(g_aim_sy / g_aim_dt * 32767.0);
-
-        g_aim_sx = 0;
-        g_aim_sy = 0;
-        g_aim_dt = 0;
+    if (g_aim_dt > 0.0) {
+        g_aim_last[0] = touch_clamp_axis(g_aim_sx / g_aim_dt * 32767.0);
+        g_aim_last[1] = touch_clamp_axis(g_aim_sy / g_aim_dt * 32767.0);
+        g_aim_sx = 0.0;
+        g_aim_sy = 0.0;
+        g_aim_dt = 0.0;
+    } else if (g_aim_last_ns == 0 || now < g_aim_last_ns || now - g_aim_last_ns > 80000000ull) {
+        g_aim_last[0] = 0;
+        g_aim_last[1] = 0;
     }
 
     out->buttons |= g_touch_buttons | g_touch_edges;

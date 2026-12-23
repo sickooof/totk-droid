@@ -296,6 +296,9 @@ def stage_assets(stage, texts, commit=None):
     for name, text in texts.items():
         (stage / 'licenses' / name).write_text(text)
     shutil.copy2(TOTK / 'assets/shader_list.tsv', stage / 'shader_list.tsv')
+    builtin_cheats = TOTK / 'assets/builtin_cheats'
+    if builtin_cheats.is_dir():
+        shutil.copytree(builtin_cheats, stage / 'builtin_cheats')
     if commit:
         (stage / 'build.txt').write_text(f'commit {commit}\n')
     return stage

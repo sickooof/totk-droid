@@ -32,6 +32,7 @@ ALLOWED = [re.compile(p) for p in (
     r'assets/pso_keys\.bin',
     r'assets/shader_list\.tsv',   # the committed shared shader list (shader hashes and bind states only; SeedGen's input)
     r'assets/build\.txt',         # the source commit shown in About (build_release.stage_assets)
+    r'assets/builtin_cheats/1\.4\.3/[A-Za-z0-9_.-]+\.(json|md|txt)',
     r'assets/licenses/[A-Za-z0-9][A-Za-z0-9_.+-]*\.txt',
 )]
 # Names and extensions of the game's own files and of what the build or the device setup derives from them.

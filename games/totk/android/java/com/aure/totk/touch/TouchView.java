@@ -26,9 +26,10 @@ import java.util.Arrays;
 final class TouchView extends View {
     private static final String TAG = "TotkTouch";
     private static final int PRESS_FILL = 0xFF065E25, PRESS_LINE = 0xFF89E8A9;
-    private static final float STICK_R = 6.5f, THRU_INNER = 0.4f, SKEW = -0.158f;
+    private static final float THRU_INNER = 0.4f, SKEW = -0.158f;
     private static final float[] SYS_X = {42.5f, 50f, 57.5f};
-    private final TouchLayout.Btn[] bs = TouchLayout.defaults();
+    private TouchLayout.Btn[] bs = TouchLayout.defaults();
+    private TouchLayout.StickDef[] sticks = TouchLayout.defaultSticks();
     private final TouchLayout.Btn sys = new TouchLayout.Btn("", 0, 0, 4.9f, 3.5f, 100, -1, 0, 0);
     private final boolean[] toggled = new boolean[bs.length];
     private final float[] anim = new float[bs.length];
@@ -40,17 +41,28 @@ final class TouchView extends View {
     private final float[] hp = new float[96];
     private final Vibrator vib;
     private final float density;
-    private boolean hidden, forceShow, controller, nativeOk = true, joystick, looping, animating;
+    private boolean hidden, forceShow, controller, nativeOk = true, looping, animating;
+    private boolean showRStick = true, swipeLook = true, gyroEnabled = true, invertY = false;
+    private boolean editMode = false;
+    private int editBtnIdx = -1, editStickIdx = -1, editDragPtrId = -1;
+    private float editGrabDx, editGrabDy;
     private long lastMask = -1, lastFrame, animLast;
     private final int[] lastAx = {1, 1, 1, 1};
     private float btnA = 0.5f, txtA = 1f;
     final TouchAim aim = new TouchAim();
     Runnable displayHook, aimHook;
     private final float[] aimOut = new float[2];
-    private float stickSensX = 1f, stickSensY = 1f;
+    private float stickSensX = 1f, stickSensY = 1f, rstickDz = 0.08f;
+    private float gyroSens = 1f, gyroDz = 0.6f;
+    private int gyroToggleIdx = -1;
+
+    // Explicit multi-touch pointer assignments so Left Stick + Right Stick + Buttons never fight
+    private int leftStickPtrId = -1, rightStickPtrId = -1, aimPtrId = -1;
+    private float lOriginX, lOriginY, lStickX, lStickY;
+    private float rOriginX, rOriginY, rStickX, rStickY;
 
     private static final class Ptr {
-        final boolean[] own, hov; int stick = -1; boolean aim; float cx, cy, px, py;
+        final boolean[] own, hov; boolean aim; float px, py;
         Ptr(int n) { own = new boolean[n]; hov = new boolean[n]; }
     }
 
@@ -61,10 +73,13 @@ final class TouchView extends View {
         density = context.getResources().getDisplayMetrics().density;
         tp.setTypeface(loadTouchTypeface(context));
         setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        for (int i = 0; i < bs.length; i++) {
+            if ("Gyro".equals(bs[i].id)) { gyroToggleIdx = i; break; }
+        }
         reloadAim();
     }
 
-        private static Typeface loadTouchTypeface(Context context) {
+    private static Typeface loadTouchTypeface(Context context) {
         final String[] archivoAssets = {
             "fonts/Archivo-Regular.ttf",
             "Archivo-Regular.ttf",
@@ -82,26 +97,117 @@ final class TouchView extends View {
 
         // Fall back to Android's regular Roboto font.
         return Typeface.create("sans-serif", Typeface.NORMAL);
+    }
+
+    private void loadSavedLayout(SharedPreferences sp) {
+        TouchLayout.Btn[] defBtns = TouchLayout.defaults();
+        for (int i = 0; i < defBtns.length; i++) {
+            TouchLayout.Btn d = defBtns[i];
+            String pre = "layout_btn_" + d.id + "_";
+            float nx = sp.getFloat(pre + "x", d.x);
+            float ny = sp.getFloat(pre + "y", d.y);
+            float nw = sp.getFloat(pre + "w", d.w);
+            float nh = sp.getFloat(pre + "h", d.h);
+            bs[i] = d.copy(nx, ny, nw, nh);
         }
-    
+        TouchLayout.StickDef[] defSticks = TouchLayout.defaultSticks();
+        for (int i = 0; i < defSticks.length; i++) {
+            TouchLayout.StickDef s = defSticks[i];
+            String pre = "layout_stick_" + s.id + "_";
+            float nx = sp.getFloat(pre + "x", s.cx);
+            float ny = sp.getFloat(pre + "y", s.cy);
+            float nr = sp.getFloat(pre + "r", s.r);
+            sticks[i] = s.copy(nx, ny, nr);
+        }
+    }
+
+    private void saveCustomLayout() {
+        SharedPreferences.Editor ed = TouchSettings.prefs(getContext()).edit();
+        for (TouchLayout.Btn b : bs) {
+            String pre = "layout_btn_" + b.id + "_";
+            ed.putFloat(pre + "x", b.x).putFloat(pre + "y", b.y)
+                    .putFloat(pre + "w", b.w).putFloat(pre + "h", b.h);
+        }
+        for (TouchLayout.StickDef s : sticks) {
+            String pre = "layout_stick_" + s.id + "_";
+            ed.putFloat(pre + "x", s.cx).putFloat(pre + "y", s.cy)
+                    .putFloat(pre + "r", s.r);
+        }
+        ed.apply();
+    }
+
+    private void resetCustomLayout() {
+        SharedPreferences.Editor ed = TouchSettings.prefs(getContext()).edit();
+        for (TouchLayout.Btn d : TouchLayout.defaults()) {
+            String pre = "layout_btn_" + d.id + "_";
+            ed.remove(pre + "x").remove(pre + "y").remove(pre + "w").remove(pre + "h");
+        }
+        for (TouchLayout.StickDef s : TouchLayout.defaultSticks()) {
+            String pre = "layout_stick_" + s.id + "_";
+            ed.remove(pre + "x").remove(pre + "y").remove(pre + "r");
+        }
+        ed.apply();
+        bs = TouchLayout.defaults();
+        sticks = TouchLayout.defaultSticks();
+        editBtnIdx = -1;
+        editStickIdx = -1;
+        invalidate();
+    }
+
+    void toggleEditMode() {
+        editMode = !editMode;
+        editDragPtrId = -1;
+        editBtnIdx = -1;
+        editStickIdx = -1;
+        if (editMode) {
+            release();
+        } else {
+            loadSavedLayout(TouchSettings.prefs(getContext()));
+        }
+        invalidate();
+    }
+
     void reloadAim() {
         SharedPreferences sp = TouchSettings.prefs(getContext());
         aim.load(sp);
-        joystick = sp.getBoolean("joystick", false);
+        invertY = sp.getBoolean("invertY", false);
+        showRStick = sp.getBoolean("showRStick", true);
+        swipeLook = sp.getBoolean("swipeLook", true);
+        gyroEnabled = sp.getBoolean("gyroEnabled", true);
         stickSensX = sp.getFloat("stickSensX", 1f);
         stickSensY = sp.getFloat("stickSensY", 1f);
+        rstickDz = Math.max(0.01f, Math.min(0.45f, sp.getFloat("rstickDz", 0.08f)));
+        gyroSens = Math.max(0.1f, Math.min(5.0f, sp.getFloat("gyroSens", 1f)));
+        gyroDz = Math.max(0f, Math.min(15f, sp.getFloat("gyroDz", 0.6f)));
         btnA = sp.getFloat("btnOp", 50f) / 100f;
         txtA = sp.getFloat("txtOp", 100f) / 100f;
+        if (gyroToggleIdx >= 0) {
+            toggled[gyroToggleIdx] = gyroEnabled;
+        }
+        loadSavedLayout(sp);
+        applyGyroNative();
         invalidate();
     }
+
+    private void applyGyroNative() {
+        if (!nativeOk) return;
+        try {
+            TouchNative.nativeGyro(gyroEnabled, gyroSens, gyroDz);
+        } catch (LinkageError ignored) {
+        }
+    }
+
     void setController(boolean c) { controller = c; publish(); invalidate(); }
-    private boolean showButtons() { return !hidden && (!controller || forceShow); }
+    private boolean showButtons() { return editMode || (!hidden && (!controller || forceShow)); }
     void release() {
         ptrs.clear();
+        leftStickPtrId = -1;
+        rightStickPtrId = -1;
+        aimPtrId = -1;
         lastMask = -1;
         aim.cancel();
         send(0, 0, 0, 0, 0);
-        sendDirectAim(0f, 0f);
+        sendAim(0f, 0f, 0f);
         invalidate();
     }
     private static int al(int c, float m) { return (c & 0xFFFFFF) | (Math.round(Math.min(255f, (c >>> 24) * m)) << 24); }
@@ -117,13 +223,19 @@ final class TouchView extends View {
         @Override public void doFrame(long t) {
             float dt = lastFrame == 0 ? 0.0083f : Math.min(0.05f, Math.max(0.0005f, (t - lastFrame) / 1e9f));
             lastFrame = t;
-            aim.stepDirect(dt, aimOut);
-            sendDirectAim(aimOut[0], aimOut[1]);
-            if (aim.active()) Choreographer.getInstance().postFrameCallback(this); else { looping = false; lastFrame = 0; }
+            aim.step(dt, aimOut);
+            if (aim.active()) {
+                sendAim(aimOut[0], aimOut[1], dt);
+                Choreographer.getInstance().postFrameCallback(this);
+            } else {
+                sendAim(0f, 0f, 0f);
+                looping = false;
+                lastFrame = 0;
+            }
         }
     };
     private void startLoop() { if (!looping) { looping = true; lastFrame = 0; Choreographer.getInstance().postFrameCallback(frame); } }
-    private boolean aimBusy() { for (int k = 0; k < ptrs.size(); k++) if (ptrs.valueAt(k).aim) return true; return false; }
+    private boolean aimBusy() { return aimPtrId != -1; }
     private final Choreographer.FrameCallback animCb = new Choreographer.FrameCallback() {
         @Override public void doFrame(long t) {
             float dt = animLast == 0 ? 0.0083f : Math.min(0.05f, (t - animLast) / 1e9f);
@@ -198,7 +310,7 @@ final class TouchView extends View {
         p.setPathEffect(b.sides == 0 ? null : new CornerPathEffect(Math.max(0.01f, b.rp / 100f * Math.min(b.w, b.h) * u / 2 + grow)));
     }
 
-    // ---- touch ----
+    // ---- touch & layout editing ----
     private boolean contains(int i, float x, float y) {
         TouchLayout.Btn b = bs[i];
         float u = getWidth() / 100f, cx = b.x * u, cy = b.y * getHeight() / 100f, hw = b.w * u / 2, hh = b.h * u / 2;
@@ -217,6 +329,13 @@ final class TouchView extends View {
         }
         return !(pos && neg);
     }
+    private boolean inStick(int si, float x, float y) {
+        float W = getWidth(), H = getHeight(), u = W / 100f;
+        TouchLayout.StickDef st = sticks[si];
+        float cx = st.cx * u, cy = st.cy * H / 100f, rad = st.r * u * 1.35f;
+        float dx = x - cx, dy = y - cy;
+        return dx * dx + dy * dy <= rad * rad;
+    }
     private int sysAt(float x, float y) {
         float u = getWidth() / 100f, cy = 5.56f * getHeight() / 100f;
         for (int i = 0; i < SYS_X.length; i++) if (Math.abs(x - SYS_X[i] * u) <= 2.45f * u && Math.abs(y - cy) <= 1.75f * u) return i;
@@ -228,12 +347,109 @@ final class TouchView extends View {
         return false;
     }
     private void tick() { if (vib != null) vib.vibrate(VibrationEffect.createOneShot(12, 120)); }
+    private void toggleGyroFlag(boolean on) {
+        gyroEnabled = on;
+        TouchSettings.prefs(getContext()).edit().putBoolean("gyroEnabled", gyroEnabled).apply();
+        applyGyroNative();
+    }
     private void end(int id) {
-        Ptr q = ptrs.get(id);
-        if (q != null && q.aim) { aim.touchUp(); startLoop(); }
+        if (id == leftStickPtrId) {
+            leftStickPtrId = -1;
+            lStickX = 0f; lStickY = 0f;
+        }
+        if (id == rightStickPtrId) {
+            rightStickPtrId = -1;
+            rStickX = 0f; rStickY = 0f;
+        }
+        if (id == aimPtrId) {
+            aimPtrId = -1;
+            aim.touchUp();
+            startLoop();
+        }
         ptrs.remove(id);
     }
+
+    private static final float[] EDIT_X = {26f, 38f, 50f, 62f, 74f};
+    private boolean handleEditTouch(MotionEvent e) {
+        int act = e.getActionMasked(), idx = e.getActionIndex();
+        float W = getWidth(), H = getHeight(), u = W / 100f;
+        if (W <= 0 || H <= 0) return true;
+        if (act == MotionEvent.ACTION_DOWN) {
+            float x = e.getX(0), y = e.getY(0);
+            float barY = 7.0f * H / 100f;
+            for (int k = 0; k < EDIT_X.length; k++) {
+                if (Math.abs(x - EDIT_X[k] * u) <= 5.2f * u && Math.abs(y - barY) <= 3.0f * u) {
+                    tick();
+                    if (k == 0) scaleSelected(0.90f);
+                    else if (k == 1) resetCustomLayout();
+                    else if (k == 2) toggleEditMode();
+                    else if (k == 3) { saveCustomLayout(); toggleEditMode(); }
+                    else if (k == 4) scaleSelected(1.11f);
+                    return true;
+                }
+            }
+            editStickIdx = -1;
+            editBtnIdx = -1;
+            for (int s = 0; s < sticks.length; s++) {
+                if (inStick(s, x, y)) {
+                    editStickIdx = s;
+                    editDragPtrId = e.getPointerId(0);
+                    editGrabDx = sticks[s].cx * u - x;
+                    editGrabDy = sticks[s].cy * H / 100f - y;
+                    tick();
+                    invalidate();
+                    return true;
+                }
+            }
+            for (int i = bs.length - 1; i >= 0; i--) {
+                if (contains(i, x, y)) {
+                    editBtnIdx = i;
+                    editDragPtrId = e.getPointerId(0);
+                    editGrabDx = bs[i].x * u - x;
+                    editGrabDy = bs[i].y * H / 100f - y;
+                    tick();
+                    invalidate();
+                    return true;
+                }
+            }
+            invalidate();
+        } else if (act == MotionEvent.ACTION_MOVE && editDragPtrId != -1) {
+            int pIdx = e.findPointerIndex(editDragPtrId);
+            if (pIdx >= 0) {
+                float nx = Math.max(2f, Math.min(98f, (e.getX(pIdx) + editGrabDx) / W * 100f));
+                float ny = Math.max(3f, Math.min(97f, (e.getY(pIdx) + editGrabDy) / H * 100f));
+                if (editStickIdx >= 0) {
+                    TouchLayout.StickDef s = sticks[editStickIdx];
+                    sticks[editStickIdx] = s.copy(nx, ny, s.r);
+                } else if (editBtnIdx >= 0) {
+                    TouchLayout.Btn b = bs[editBtnIdx];
+                    bs[editBtnIdx] = b.copy(nx, ny, b.w, b.h);
+                }
+                invalidate();
+            }
+        } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL
+                || (act == MotionEvent.ACTION_POINTER_UP && e.getPointerId(idx) == editDragPtrId)) {
+            editDragPtrId = -1;
+        }
+        return true;
+    }
+
+    private void scaleSelected(float factor) {
+        if (editStickIdx >= 0) {
+            TouchLayout.StickDef s = sticks[editStickIdx];
+            float nr = Math.max(5.0f, Math.min(16.0f, s.r * factor));
+            sticks[editStickIdx] = s.copy(s.cx, s.cy, nr);
+        } else if (editBtnIdx >= 0) {
+            TouchLayout.Btn b = bs[editBtnIdx];
+            float nw = Math.max(2.0f, Math.min(24.0f, b.w * factor));
+            float nh = Math.max(2.0f, Math.min(20.0f, b.h * factor));
+            bs[editBtnIdx] = b.copy(b.x, b.y, nw, nh);
+        }
+        invalidate();
+    }
+
     @Override public boolean onTouchEvent(MotionEvent e) {
+        if (editMode) return handleEditTouch(e);
         int act = e.getActionMasked(), idx = e.getActionIndex();
         switch (act) {
             case MotionEvent.ACTION_DOWN: requestUnbufferedDispatch(e); down(e.getPointerId(0), e.getX(0), e.getY(0)); break;
@@ -263,14 +479,41 @@ final class TouchView extends View {
             if (!contains(i, x, y)) continue;
             if (top < 0) top = i;
             q.own[i] = true;
-            if ((bs[i].flags & TouchLayout.TOG) != 0) toggled[i] = !toggled[i];
+            if ((bs[i].flags & TouchLayout.TOG) != 0) {
+                toggled[i] = !toggled[i];
+                if (i == gyroToggleIdx) toggleGyroFlag(toggled[i]);
+            }
             if ((bs[i].flags & TouchLayout.THRU_BTN) == 0) break;
         }
         if (top >= 0) tick();
         if (top < 0 || (bs[top].flags & TouchLayout.THRU_CAM) != 0) {
-            boolean right = x >= getWidth() / 2f;
-            if (right && !joystick) { if (!aimBusy()) { q.aim = true; aim.touchDown(); startLoop(); } }
-            else { q.stick = right ? 1 : 0; q.cx = x; q.cy = y; }
+            float W = getWidth(), H = getHeight(), u = W / 100f;
+            if (inStick(0, x, y) && leftStickPtrId == -1) {
+                leftStickPtrId = id;
+                lOriginX = sticks[0].cx * u;
+                lOriginY = sticks[0].cy * H / 100f;
+                lStickX = x; lStickY = y;
+            } else if (showRStick && inStick(1, x, y) && rightStickPtrId == -1) {
+                rightStickPtrId = id;
+                rOriginX = sticks[1].cx * u;
+                rOriginY = sticks[1].cy * H / 100f;
+                rStickX = x; rStickY = y;
+            } else if (top < 0 && x < W * 0.5f && leftStickPtrId == -1) {
+                leftStickPtrId = id;
+                lOriginX = x; lOriginY = y;
+                lStickX = x; lStickY = y;
+            } else if (x >= W * 0.5f) {
+                if (swipeLook && !aimBusy()) {
+                    aimPtrId = id;
+                    q.aim = true;
+                    aim.touchDown();
+                    startLoop();
+                } else if (!swipeLook && rightStickPtrId == -1) {
+                    rightStickPtrId = id;
+                    rOriginX = x; rOriginY = y;
+                    rStickX = x; rStickY = y;
+                }
+            }
         }
     }
     private void move(int id, float x, float y) {
@@ -279,34 +522,64 @@ final class TouchView extends View {
         for (int i = 0; i < bs.length; i++) {
             if ((bs[i].flags & TouchLayout.HOV) == 0 || q.own[i]) continue;
             boolean in = contains(i, x, y);
-            if (in && !q.hov[i]) { q.hov[i] = true; if ((bs[i].flags & TouchLayout.TOG) != 0) toggled[i] = !toggled[i]; tick(); }
-            else if (!in) q.hov[i] = false;
+            if (in && !q.hov[i]) {
+                q.hov[i] = true;
+                if ((bs[i].flags & TouchLayout.TOG) != 0) {
+                    toggled[i] = !toggled[i];
+                    if (i == gyroToggleIdx) toggleGyroFlag(toggled[i]);
+                }
+                tick();
+            } else if (!in) q.hov[i] = false;
         }
-        if (q.aim) aim.move((x - q.px) / density, (y - q.py) / density);
+        if (id == leftStickPtrId) {
+            lStickX = x; lStickY = y;
+        }
+        if (id == rightStickPtrId) {
+            rStickX = x; rStickY = y;
+        }
+        if (id == aimPtrId) {
+            aim.move((x - q.px) / density, (y - q.py) / density);
+        }
         q.px = x; q.py = y;
     }
 
     // ---- output ----
+    private void mapStickAxis(float dx, float dy, float rad, float dz, float sxScale, float syScale,
+                              boolean flipY, boolean curve, int[] out, int off) {
+        float len = (float) Math.hypot(dx, dy);
+        if (len <= 1e-4f || rad <= 1e-4f) {
+            out[off] = 0;
+            out[off + 1] = 0;
+            return;
+        }
+        float m = Math.min(1f, len / rad);
+        if (m <= dz) {
+            out[off] = 0;
+            out[off + 1] = 0;
+            return;
+        }
+        float v = (m - dz) / Math.max(0.05f, 1f - dz);
+        if (curve) v = (float) Math.pow(v, 1.15);
+        float ux = dx / len, uy = -dy / len; // Android +y down; Switch +y up
+        if (flipY) uy = -uy;
+        int sx = Math.round(ux * v * 32767f * sxScale);
+        int sy = Math.round(uy * v * 32767f * syScale);
+        out[off] = Math.max(-32767, Math.min(32767, sx));
+        out[off + 1] = Math.max(-32767, Math.min(32767, sy));
+    }
+
     private void publish() {
         long mask = 0; int[] ax = new int[4];
-        if (showButtons()) {
+        if (showButtons() && !editMode) {
             for (int i = 0; i < bs.length; i++) if (bs[i].bit >= 0 && pressed(i)) mask |= 1L << bs[i].bit;
-            float rad = STICK_R * getWidth() / 100f;
-            for (int k = 0; k < ptrs.size(); k++) {
-                Ptr q = ptrs.valueAt(k);
-                if (q.stick < 0) continue;
-                float dx = q.px - q.cx, dy = q.py - q.cy, len = (float) Math.hypot(dx, dy), m = Math.min(1f, len / rad);
-                float v = m <= 0.12f ? 0 : (m - 0.12f) / 0.88f;
-                int sx = len > 0 ? (int) (dx / len * v * 32767) : 0;
-int sy = len > 0 ? (int) (-dy / len * v * 32767) : 0;
-
-if (q.stick == 1) {
-    sx = Math.round(sx * stickSensX);
-    sy = Math.round(sy * stickSensY);
-}
-                
-                ax[q.stick * 2] = Math.max(-32767, Math.min(32767, sx));
-                ax[q.stick * 2 + 1] = Math.max(-32767, Math.min(32767, sy));   // Android: down is +y; the Switch: up is +
+            float u = getWidth() / 100f;
+            if (leftStickPtrId != -1) {
+                mapStickAxis(lStickX - lOriginX, lStickY - lOriginY, sticks[0].r * u,
+                        0.10f, 1f, 1f, false, false, ax, 0);
+            }
+            if (rightStickPtrId != -1) {
+                mapStickAxis(rStickX - rOriginX, rStickY - rOriginY, sticks[1].r * u,
+                        rstickDz, stickSensX, stickSensY, invertY, true, ax, 2);
             }
         }
         if (mask == lastMask && Arrays.equals(ax, lastAx)) return;
@@ -318,28 +591,54 @@ if (q.stick == 1) {
         try { TouchNative.nativeSet(m, lx, ly, rx, ry); }
         catch (LinkageError missing) { nativeOk = false; Log.e(TAG, "touch hook missing in libtotk.so", missing); }
     }
-    private void sendDirectAim(float yawDegrees, float pitchDegrees) {
+    private void sendAim(float sx, float sy, float dt) {
         if (!nativeOk) return;
         try {
-        TouchNative.nativeDirectAim(yawDegrees, pitchDegrees);
-    } catch (LinkageError missing) {
-        nativeOk = false;
-        Log.e(TAG, "direct touch aim hook missing in libtotk.so", missing);
-    }
+            TouchNative.nativeAim(sx, sy, dt);
+        } catch (LinkageError missing) {
+            nativeOk = false;
+            Log.e(TAG, "touch aim hook missing in libtotk.so", missing);
+        }
     }
 
     // ---- drawing ----
+    private int xboxAccent(String id) {
+        if ("A".equals(id)) return 0xFF22C55E;
+        if ("B".equals(id)) return 0xFFEF4444;
+        if ("X".equals(id)) return 0xFF3B82F6;
+        if ("Y".equals(id)) return 0xFFFFB900;
+        return 0;
+    }
+
     @Override protected void onDraw(Canvas c) {
         float W = getWidth(), H = getHeight(), u = W / 100f;
         if (W <= 0) return;
         if (showButtons()) {
-            for (int i = 0; i < bs.length; i++) { TouchLayout.Btn b = bs[i]; drawButton(c, b, b.label, b.x * u, b.y * H / 100f, u, anim[i], toggled[i]); }
-            for (int k = 0; k < ptrs.size(); k++) { Ptr q = ptrs.valueAt(k); if (q.stick >= 0) stick(c, q, u); }
+            for (int i = 0; i < bs.length; i++) {
+                TouchLayout.Btn b = bs[i];
+                drawButton(c, b, b.label, b.x * u, b.y * H / 100f, u, anim[i], toggled[i],
+                        editMode && i == editBtnIdx);
+            }
+            drawStick(c, sticks[0], u, H, leftStickPtrId != -1, lOriginX, lOriginY, lStickX, lStickY,
+                    0xCCFFFFFF, editMode && editStickIdx == 0);
+            if (showRStick || editMode) {
+                drawStick(c, sticks[1], u, H, rightStickPtrId != -1, rOriginX, rOriginY, rStickX, rStickY,
+                        0xCC66E2C8, editMode && editStickIdx == 1);
+            }
         }
-        String[] names = {"Aim", "Display", controller && !forceShow ? "Show" : hidden ? "Show" : "Hide"};
-        for (int i = 0; i < SYS_X.length; i++) drawButton(c, sys, names[i], SYS_X[i] * u, 5.56f * H / 100f, u, 0f, false);
+        if (editMode) {
+            String[] editNames = {"Scale -", "Reset", "Cancel", "Save", "Scale +"};
+            for (int i = 0; i < EDIT_X.length; i++) {
+                TouchLayout.Btn eb = new TouchLayout.Btn(editNames[i], EDIT_X[i], 7.0f, 9.6f, 5.2f, 60f, -1, TouchLayout.NOSKEW, 0);
+                drawButton(c, eb, editNames[i], EDIT_X[i] * u, 7.0f * H / 100f, u, i == 3 ? 0.6f : 0f, false, false);
+            }
+        } else {
+            String[] names = {"Aim", "Display", controller && !forceShow ? "Show" : hidden ? "Show" : "Hide"};
+            for (int i = 0; i < SYS_X.length; i++) drawButton(c, sys, names[i], SYS_X[i] * u, 5.56f * H / 100f, u, 0f, false, false);
+        }
     }
-    private void drawButton(Canvas c, TouchLayout.Btn b, String label, float cx, float cy, float u, float an, boolean togOn) {
+
+    private void drawButton(Canvas c, TouchLayout.Btn b, String label, float cx, float cy, float u, float an, boolean togOn, boolean selected) {
         float k = .28f * u, g = .144f * u, e = g + k / 2, ow = .25f * u, hw = b.w * u / 2, hh = b.h * u / 2;
         boolean hov = (b.flags & TouchLayout.HOV) != 0, thru = (b.flags & (TouchLayout.THRU_BTN | TouchLayout.THRU_CAM)) != 0;
         int black = al(0xB8000000, btnA);
@@ -361,7 +660,23 @@ if (q.stick == 1) {
             c.drawPath(shape(b, cx, cy, u, 0), p);
         }
         p.setShader(null);
+        int xbox = xboxAccent(b.id);
+        if (xbox != 0) {
+            effect(b, u, 0);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1.5f, 0.24f * u));
+            p.setColor(al(xbox, Math.max(0.45f, txtA * 0.78f)));
+            c.drawPath(shape(b, cx, cy, u, 0), p);
+        }
+        if (selected) {
+            effect(b, u, ow);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(2f, 0.34f * u));
+            p.setColor(0xFF66E2C8);
+            c.drawPath(shape(b, cx, cy, u, ow), p);
+        }
         if (an > 0f) {   // press highlight, faded by the animation value
+            p.setStyle(Paint.Style.FILL);
             p.setColor(al(PRESS_FILL, an)); c.drawPath(shape(b, cx, cy, u, 0), p);
             effect(b, u, ow / 2); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(ow); p.setColor(al(PRESS_LINE, an));
             c.drawPath(shape(b, cx, cy, u, ow / 2), p);
@@ -447,14 +762,51 @@ if (q.stick == 1) {
             float w = fitWidth(s, full, fit); putText(c, s, cx - w / 2, cy - (tp.ascent() + tp.descent()) / 2);
         }
     }
-    private void stick(Canvas c, Ptr q, float u) {
-        float R = STICK_R * u, dx = q.px - q.cx, dy = q.py - q.cy, len = (float) Math.hypot(dx, dy), k = len > R ? R / len : 1f;
-        p.setShader(null); p.setPathEffect(null); p.setStyle(Paint.Style.FILL); p.setColor(0x55000000); c.drawCircle(q.cx, q.cy, R, p);
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(.4f * u); p.setColor(0xA6FFFFFF); c.drawCircle(q.cx, q.cy, R, p);
-        float kx = q.cx + dx * k, ky = q.cy + dy * k, kr = R * 0.42f;
+    private void drawStick(Canvas c, TouchLayout.StickDef st, float u, float H,
+                           boolean active, float ox, float oy, float px, float py,
+                           int accent, boolean selected) {
+        float baseCx = st.cx * u, baseCy = st.cy * H / 100f;
+        float R = st.r * u;
+        float ringCx = active ? ox : baseCx;
+        float ringCy = active ? oy : baseCy;
+        p.setShader(null);
+        p.setPathEffect(null);
+
+        if (active && Math.hypot(ringCx - baseCx, ringCy - baseCy) > 6f) {
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(.28f * u);
+            p.setColor(al(accent, Math.max(0.20f, btnA * 0.45f)));
+            c.drawCircle(baseCx, baseCy, R, p);
+        }
+
+        float ringAlpha = active ? Math.max(0.55f, btnA) : Math.max(0.32f, btnA * 0.65f);
         p.setStyle(Paint.Style.FILL);
-        p.setShader(new RadialGradient(kx, ky, kr, 0xB3FFFFFF, 0xFFFFFFFF, Shader.TileMode.CLAMP));   // centre 0.7x the edge opacity
+        p.setColor(al(0x55000000, ringAlpha));
+        c.drawCircle(ringCx, ringCy, R, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth((selected ? .55f : .35f) * u);
+        p.setColor(selected ? 0xFF66E2C8 : al(accent, ringAlpha));
+        c.drawCircle(ringCx, ringCy, R, p);
+
+        float dx = active ? (px - ox) : 0f;
+        float dy = active ? (py - oy) : 0f;
+        float len = (float) Math.hypot(dx, dy);
+        float k = len > R ? R / len : 1f;
+        float kx = ringCx + dx * k, ky = ringCy + dy * k, kr = R * 0.40f;
+        p.setStyle(Paint.Style.FILL);
+        p.setShader(new RadialGradient(kx, ky, kr,
+                al(0xB3FFFFFF, active ? 1f : Math.max(0.45f, txtA * 0.7f)),
+                al(accent, active ? 1f : Math.max(0.55f, txtA * 0.8f)),
+                Shader.TileMode.CLAMP));
         c.drawCircle(kx, ky, kr, p);
         p.setShader(null);
+
+        if (!active && st.label != null && !st.label.isEmpty()) {
+            tp.setTextSize(1.55f * u);
+            tp.setTextSkewX(0f);
+            float tw = fitWidth(st.label, R * 1.1f, true);
+            tp.setColor(al(0xCCFFFFFF, Math.max(0.45f, txtA * 0.75f)));
+            c.drawText(st.label, ringCx - tw / 2f, ringCy + R * 0.78f, tp);
+        }
     }
 }
