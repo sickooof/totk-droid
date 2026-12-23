@@ -5155,8 +5155,6 @@ static inline __attribute__((always_inline)) int bind_stage_body(VkCommandBuffer
                     vkUpdateDescriptorSets(V.dev,1,&write,0,NULL);
                 }
             }
-            writes = direct_descriptor_writes(sh, info, array_elements, replay_set);
-            vkUpdateDescriptorSets(V.dev, (uint32_t)sh->nb, writes, 0, NULL);
             FGX.record->final = 2; /* exact canvas input was replaced, not a shader-name-only guess */
         }
         if (FGX.record->final &&
@@ -9910,7 +9908,7 @@ static void present_generated(const tex_t *t, vk_tex *x, int srgb, const pres_bu
             dx=shown.x; dy=shown.y; dw=(int32_t)shown.w; dh=(int32_t)shown.h;
         }
     } else {
-        vk_present_rect fit=vk_present_fit_shown(w,h,pres_shown_aspect(),ow,oh,g_pres_stretch);
+        vk_present_rect fit=vk_present_fit_shown(w,h,pres_shown_aspect(),ow,oh);
         dw=(int32_t)fit.w; dh=(int32_t)fit.h; dx=fit.x; dy=fit.y;
     }
     vk_post_output post = generated;
@@ -10322,7 +10320,7 @@ static void present_window(const tex_t *t, double period, const int crop[4]) {
             dx=shown.x; dy=shown.y; dw=(int32_t)shown.w; dh=(int32_t)shown.h;
         }
     } else {
-        vk_present_rect fit = vk_present_fit_shown(w, h, pres_shown_aspect(), ow, oh, g_pres_stretch);
+        vk_present_rect fit = vk_present_fit_shown(w, h, pres_shown_aspect(), ow, oh);
         dw = (int32_t)fit.w; dh = (int32_t)fit.h; dx = fit.x; dy = fit.y;
     }
     pres_buf *b = &g_pres[i]; b->zero = 0;
