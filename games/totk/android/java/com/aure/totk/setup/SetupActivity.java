@@ -1963,63 +1963,6 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             modsBusy = false; note = ""; noteOk = false;
         }
     }
-    /** Copy the picked folder or zip into <private files>/mods/<version> (ModImport): the game uses it from its next start. */
-    private void installMods(Uri uri, boolean tree) {
-        if (!needGameClosed("Changing the mods", () -> installMods(uri, tree))) return;
-        if (modsBusy) return;
-        ContentResolver resolver = getContentResolver();
-        modsWork(Strings.MODS_IMPORTING, () -> {
-            String source = tree ? treeName(uri) : Inputs.describe(resolver, uri).name;
-            try (GameLock.Hold held = GameLock.hold(getFilesDir())) {
-                held.requireFree();
-                try (ModImport.Session session = new ModImport.Session(getFilesDir(), source)) {
-                    if (tree) {
-                        String path = FileAccess.granted() ? FileAccess.treePath(this, uri) : null;   // its real path with All files access
-                        if (path != null && new File(path).isDirectory()) ModImport.addTree(session, new File(path));
-                        else addDocumentTree(resolver, uri, android.provider.DocumentsContract.getTreeDocumentId(uri), "", session, 0);
-                    } else {
-                        File direct = FileAccess.directFile(this, uri, -1);
-                        InputStream in = direct != null ? new java.io.FileInputStream(direct) : resolver.openInputStream(uri);
-                        if (in == null) throw new IOException("unreadable");
-                        ModImport.addZip(session, in);
-                    }
-                    ModImport.Summary done = session.commit();
-                    return ok("Imported " + Strings.modsState(done.files, done.bytes, done.modules.size()));
-                }
-            } catch (ModImport.Invalid invalid) {
-                return failed(Strings.modsError(invalid.code, invalid.getMessage()));
-            } catch (IOException | RuntimeException error) {
-                return failed(Strings.modsError("", error.toString()));
-            }
-        });
-    }
-    /** A picked folder that has no real path for this app: its documents through the picker's provider, depth first,
-     * each under its path inside the folder. A listing the provider is still loading, or reports an error for, stops
-     * the import: a part of a folder must never replace the earlier mods. */
-    private static void addDocumentTree(ContentResolver resolver, Uri tree, String id, String path, ModImport.Session session, int depth) throws IOException {
-        if (depth > ModImport.MAX_DEPTH + 8) throw new ModImport.Invalid("bad_path", path);
-        String[] columns = {android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID, android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE};
-        List<String[]> children = new ArrayList<>();
-        try (android.database.Cursor cursor = resolver.query(android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), columns, null, null, null)) {
-            if (cursor == null) throw new IOException("the folder cannot be listed");
-            android.os.Bundle extras = cursor.getExtras();
-            if (extras != null && (extras.getBoolean(android.provider.DocumentsContract.EXTRA_LOADING) || extras.getString(android.provider.DocumentsContract.EXTRA_ERROR) != null))
-                throw new IOException("the folder's listing is incomplete");
-            while (cursor.moveToNext()) {
-                if (cursor.isNull(0) || cursor.isNull(1) || children.size() >= ModImport.MAX_FILES) throw new IOException("the folder cannot be listed completely");
-                children.add(new String[]{cursor.getString(0), cursor.getString(1), cursor.getString(2)});
-            }
-        } catch (RuntimeException unavailable) { throw new IOException("the folder cannot be listed: " + unavailable); }
-        for (String[] child : children) {
-            String at = path.isEmpty() ? child[1] : path + "/" + child[1];
-            if (android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(child[2])) { addDocumentTree(resolver, tree, child[0], at, session, depth + 1); continue; }
-            try (InputStream in = resolver.openInputStream(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, child[0]))) {
-                if (in == null) throw new IOException("unreadable: " + at);
-                session.add(at, in);
-            }
-        }
-    }
 
     private void confirmDelete() {
         header("data", Strings.GAME_DATA, 0, null);
