@@ -33,6 +33,13 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Pin .NET 10 SDK
+        run: |
+          SDK10=$(dotnet --list-sdks | awk '/^10\./ {print $1}' | tail -n 1)
+          test -n "$SDK10"
+          printf '{"sdk":{"version":"%s","rollForward":"latestFeature"}}\n' "$SDK10" > global.json
+          dotnet --version
+
       - name: Install Python dependency
         run: pip install cryptography==50.0.2
 
