@@ -16,6 +16,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -82,13 +83,23 @@ public final class ModMenuOverlay {
         }
     };
 
+    private static final String TAG = "TotkModMenu";
     private boolean resumed;
     private boolean closed;
     private boolean pillAdded;
     private boolean panelShown;
     private boolean tucked;
-    private float pillYRatio = 0.42f;
+    private int pillTries;
+    private float pillYRatio = 0.62f;
     private Runnable onVisibilityListener;
+
+    private final Runnable retryPillTask = new Runnable() {
+        @Override public void run() {
+            if (resumed && !closed && !pillAdded) {
+                ensurePillAdded();
+            }
+        }
+    };
 
     private View pillRoot;
     private WindowManager.LayoutParams pillLp;
@@ -130,7 +141,7 @@ public final class ModMenuOverlay {
         this.prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         DisplayMetrics dm = activity.getResources().getDisplayMetrics();
         this.dp = Math.max(1.0f, dm.density);
-        this.pillYRatio = clamp(prefs.getFloat(KEY_PILL_Y, 0.42f), 0.10f, 0.85f);
+        this.pillYRatio = clamp(prefs.getFloat(KEY_PILL_Y, 0.62f), 0.10f, 0.85f);
         this.tucked = prefs.getBoolean(KEY_TUCKED, false);
         this.bridge = new NativeModMenuBridge(activity, () -> main.post(onPillIconsRefresh));
     }
@@ -143,23 +154,34 @@ public final class ModMenuOverlay {
         return panelShown;
     }
 
+    public void open() {
+        main.post(() -> {
+            if (resumed && !closed && !panelShown) {
+                showPanel();
+            }
+        });
+    }
+
+    public void toggle() {
+        main.post(this::togglePanel);
+    }
+
     public void dismiss() {
         main.post(this::hidePanel);
     }
 
     public void resume() {
         resumed = true;
+        pillTries = 0;
         if (closed) return;
-        View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
-        if (decor != null) {
-            decor.post(() -> {
-                if (resumed && !closed) ensurePillAdded();
-            });
-        }
+        main.removeCallbacks(retryPillTask);
+        // Post slightly delayed so TouchOverlay attaches first and our sub-window stays cleanly on top.
+        main.postDelayed(retryPillTask, 150);
     }
 
     public void pause() {
         resumed = false;
+        main.removeCallbacks(retryPillTask);
         main.removeCallbacks(pollTask);
         hidePanel();
         removePill();
@@ -187,34 +209,54 @@ public final class ModMenuOverlay {
     // -------------------------------------------------------------------------
 
     private void ensurePillAdded() {
-        if (pillAdded || closed) return;
-        View decor = activity.getWindow().getDecorView();
-        if (decor.getWindowToken() == null) return;
+        if (pillAdded || closed || !resumed) return;
+        View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
+        if (decor == null || decor.getWindowToken() == null) {
+            if (pillTries++ < 80) {
+                main.postDelayed(retryPillTask, 120);
+            }
+            return;
+        }
 
         if (pillRoot == null) {
             pillRoot = buildPillView();
         }
 
         DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
         pillLp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG,
+                flags,
                 PixelFormat.TRANSLUCENT);
         pillLp.token = decor.getWindowToken();
+        pillLp.setTitle("TotkModPill");
         pillLp.gravity = Gravity.TOP | Gravity.START;
-        pillLp.x = tucked ? 0 : px(6);
+        pillLp.x = tucked ? 0 : px(8);
         pillLp.y = Math.round(dm.heightPixels * pillYRatio);
 
         try {
             wm.addView(pillRoot, pillLp);
             pillAdded = true;
             updatePillAppearance();
-        } catch (Throwable ignored) {
-            pillAdded = false;
+        } catch (RuntimeException firstErr) {
+            Log.w(TAG, "TYPE_APPLICATION_ATTACHED_DIALOG pill failed, retrying with TYPE_APPLICATION_PANEL", firstErr);
+            pillLp.type = WindowManager.LayoutParams.TYPE_APPLICATION_PANEL;
+            try {
+                wm.addView(pillRoot, pillLp);
+                pillAdded = true;
+                updatePillAppearance();
+            } catch (RuntimeException secondErr) {
+                Log.w(TAG, "Mod pill window addView failed", secondErr);
+                pillAdded = false;
+                if (pillTries++ < 80) {
+                    main.postDelayed(retryPillTask, 150);
+                }
+            }
         }
     }
 
@@ -318,10 +360,11 @@ public final class ModMenuOverlay {
             }
         } else {
             pillLabel.setText("MOD");
-            pillLabel.setPadding(px(11), px(7), px(11), px(7));
-            pillRoot.setBackground(roundRect(0xD9101622, COL_GOLD, 1.3f, 16, 16, 16, 16));
+            pillLabel.setPadding(px(12), px(8), px(12), px(8));
+            pillRoot.setBackground(roundRect(0xE6101622, COL_GOLD, 1.5f, 16, 16, 16, 16));
+            pillRoot.setElevation(px(6));
             if (pillLp != null && pillAdded) {
-                pillLp.x = px(6);
+                pillLp.x = px(8);
                 try { wm.updateViewLayout(pillRoot, pillLp); } catch (Throwable ignored) {}
             }
         }
@@ -338,8 +381,8 @@ public final class ModMenuOverlay {
 
     private void showPanel() {
         if (panelShown || closed || !resumed) return;
-        View decor = activity.getWindow().getDecorView();
-        if (decor.getWindowToken() == null) return;
+        View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
+        if (decor == null || decor.getWindowToken() == null) return;
 
         if (panelBackdrop == null) {
             buildPanel();
@@ -347,26 +390,36 @@ public final class ModMenuOverlay {
         panelLp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION,
+                WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG,
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                         | WindowManager.LayoutParams.FLAG_DIM_BEHIND,
                 PixelFormat.TRANSLUCENT);
         panelLp.token = decor.getWindowToken();
+        panelLp.setTitle("TotkModMenu");
         panelLp.dimAmount = 0.35f;
 
         try {
             wm.addView(panelBackdrop, panelLp);
-            panelShown = true;
-            if (pillRoot != null) pillRoot.setVisibility(View.GONE);
-            panelBackdrop.requestFocus();
-            notifyOpenChanged();
-            renderActiveTab();
-            refreshAsync(true);
-            main.removeCallbacks(pollTask);
-            main.postDelayed(pollTask, 550);
-        } catch (Throwable ignored) {
-            panelShown = false;
+        } catch (RuntimeException firstErr) {
+            Log.w(TAG, "TYPE_APPLICATION_ATTACHED_DIALOG panel failed, retrying with TYPE_APPLICATION_PANEL", firstErr);
+            panelLp.type = WindowManager.LayoutParams.TYPE_APPLICATION_PANEL;
+            try {
+                wm.addView(panelBackdrop, panelLp);
+            } catch (RuntimeException secondErr) {
+                Log.w(TAG, "Mod panel window addView failed", secondErr);
+                panelShown = false;
+                return;
+            }
         }
+        panelShown = true;
+        if (pillRoot != null) pillRoot.setVisibility(View.GONE);
+        panelBackdrop.requestFocus();
+        notifyOpenChanged();
+        renderActiveTab();
+        refreshAsync(true);
+        main.removeCallbacks(pollTask);
+        main.postDelayed(pollTask, 550);
     }
 
     private void hidePanel() {

@@ -42,6 +42,7 @@ public final class TouchOverlay implements InputManager.InputDeviceListener {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final InputManager input;
     private TouchView view;
+    private Runnable modHook;
     private int tries;
     private boolean closed;
 
@@ -49,6 +50,11 @@ public final class TouchOverlay implements InputManager.InputDeviceListener {
         this.activity = activity;
         input = activity.getSystemService(InputManager.class);
         input.registerInputDeviceListener(this, ui);
+    }
+
+    public void setModHook(Runnable r) {
+        modHook = r;
+        if (view != null) view.modHook = r;
     }
 
     public void resume() {
@@ -88,6 +94,7 @@ public final class TouchOverlay implements InputManager.InputDeviceListener {
 
         final TouchView v = new TouchView(activity);
         v.setController(controllerConnected());
+        v.modHook = modHook;
         v.displayHook = () -> TouchDisplay.open(activity);
         v.aimHook = () -> TouchSettings.open(activity, v::reloadAim, v::toggleEditMode);
 

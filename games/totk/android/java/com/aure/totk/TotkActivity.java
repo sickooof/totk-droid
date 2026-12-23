@@ -204,6 +204,9 @@ public final class TotkActivity extends NativeActivity {
         super.onCreate(state);
         touch = new com.aure.totk.touch.TouchOverlay(this);
         modMenu = new com.aure.totk.modmenu.ModMenuOverlay(this);
+        touch.setModHook(() -> {
+            if (modMenu != null) modMenu.open();
+        });
         registerGameMenuBack();
         // NativeActivity synchronously loads totk.env in ANativeActivity_onCreate.
         // Query only after super, before constructing a controller or display listener.

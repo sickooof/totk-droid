@@ -27,7 +27,7 @@ final class TouchView extends View {
     private static final String TAG = "TotkTouch";
     private static final int PRESS_FILL = 0xFF065E25, PRESS_LINE = 0xFF89E8A9;
     private static final float THRU_INNER = 0.4f, SKEW = -0.158f;
-    private static final float[] SYS_X = {42.5f, 50f, 57.5f};
+    private static final float[] SYS_X = {37.5f, 45.0f, 52.5f, 60.0f};
     private TouchLayout.Btn[] bs = TouchLayout.defaults();
     private TouchLayout.StickDef[] sticks = TouchLayout.defaultSticks();
     private final TouchLayout.Btn sys = new TouchLayout.Btn("", 0, 0, 4.9f, 3.5f, 100, -1, 0, 0);
@@ -50,7 +50,7 @@ final class TouchView extends View {
     private final int[] lastAx = {1, 1, 1, 1};
     private float btnA = 0.5f, txtA = 1f;
     final TouchAim aim = new TouchAim();
-    Runnable displayHook, aimHook;
+    Runnable displayHook, aimHook, modHook;
     private final float[] aimOut = new float[2];
     private float stickSensX = 1f, stickSensY = 1f, rstickDz = 0.08f;
     private float gyroSens = 1f, gyroDz = 0.6f;
@@ -466,8 +466,9 @@ final class TouchView extends View {
         int s = sysAt(x, y);
         if (s >= 0) {
             tick();
-            if (s == 0) { if (aimHook != null) aimHook.run(); }
-            else if (s == 1) { if (displayHook != null) displayHook.run(); }
+            if (s == 0) { if (modHook != null) modHook.run(); }
+            else if (s == 1) { if (aimHook != null) aimHook.run(); }
+            else if (s == 2) { if (displayHook != null) displayHook.run(); }
             else if (controller && !forceShow) forceShow = true; else hidden = !hidden;
             return;
         }
@@ -633,7 +634,7 @@ final class TouchView extends View {
                 drawButton(c, eb, editNames[i], EDIT_X[i] * u, 7.0f * H / 100f, u, i == 3 ? 0.6f : 0f, false, false);
             }
         } else {
-            String[] names = {"Aim", "Display", controller && !forceShow ? "Show" : hidden ? "Show" : "Hide"};
+            String[] names = {"MOD", "Aim", "Display", controller && !forceShow ? "Show" : hidden ? "Show" : "Hide"};
             for (int i = 0; i < SYS_X.length; i++) drawButton(c, sys, names[i], SYS_X[i] * u, 5.56f * H / 100f, u, 0f, false, false);
         }
     }
@@ -660,7 +661,7 @@ final class TouchView extends View {
             c.drawPath(shape(b, cx, cy, u, 0), p);
         }
         p.setShader(null);
-        int xbox = xboxAccent(b.id);
+        int xbox = "MOD".equals(label) ? 0xFFD8BE78 : xboxAccent(b.id);
         if (xbox != 0) {
             effect(b, u, 0);
             p.setStyle(Paint.Style.STROKE);
