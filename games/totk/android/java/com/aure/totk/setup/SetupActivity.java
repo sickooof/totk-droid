@@ -157,7 +157,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     private Widgets.Chip statusChip;
     private TextView statusLine, storageText, extrasNote;
     /** note is a confirmation (green dot), not a warning. */
-    private boolean noteOk, modsBusy;
+    private boolean noteOk;
     /** Why the last settings.env write before starting the game failed. */
     private String envError = "";
     /** seedRefused: a start was refused because the shader seed on disk is missing or empty (Home then offers Build
@@ -1915,53 +1915,6 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             String message = outcome;
             main.post(() -> { note = message == null ? "" : message; if (screen == Screen.DATA) render(); });
         });
-    }
-
-    // ---------- mods ----------
-    private void chooseMods() {
-        if (modsBusy) return;
-        List<Object[]> options = new ArrayList<>();
-        options.add(new Object[]{"mods:tree", Strings.MODS_TREE, Strings.MODS_TREE_HINT, false, (Runnable) () -> pickMods(true)});
-        options.add(new Object[]{"mods:zip", Strings.MODS_ZIP, Strings.MODS_ZIP_HINT, false, (Runnable) () -> pickMods(false)});
-        if (ModImport.read(getFilesDir()) != null)
-            options.add(new Object[]{"mods:remove", Strings.MODS_REMOVE, Strings.MODS_REMOVE_HINT, true, (Runnable) this::removeMods});
-        openChoice("data", Strings.MODS_ROW, Strings.MODS_FROM, Strings.MODS_BODY, options.toArray(new Object[0][]));
-    }
-    private void pickMods(boolean tree) {
-        if (!needGameClosed("Changing the mods", () -> pickMods(tree))) return;
-        if (screen == Screen.CHOICE) back();
-        Intent intent = tree ? new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                : new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        try { startActivityForResult(intent, tree ? REQ_MODS_TREE : REQ_MODS_ZIP); } catch (ActivityNotFoundException missing) { showNote(Strings.PICKER_MISSING); }
-    }
-    private void removeMods() {
-        if (!needGameClosed("Changing the mods", this::removeMods)) return;
-        if (modsBusy) return;
-        if (screen == Screen.CHOICE) back();
-        modsWork(Strings.MODS_REMOVING, () -> {
-            try (GameLock.Hold held = GameLock.hold(getFilesDir())) {
-                held.requireFree();
-                return ModImport.remove(getFilesDir()) ? ok(Strings.MODS_REMOVED) : failed(Strings.MODS_NOT_REMOVED);
-            } catch (IOException locked) { return failed(Strings.gameLockError(locked.toString())); }
-        });
-    }
-    private static String[] ok(String message) { return new String[]{message, "ok"}; }
-    private static String[] failed(String message) { return new String[]{message, null}; }
-    /** Run an import or a removal on the worker and show its outcome (ok(...) or failed(...)) on the Game data screen. */
-    private void modsWork(String busyNote, java.util.concurrent.Callable<String[]> task) {
-        modsBusy = true; note = busyNote; noteOk = true;
-        if (screen == Screen.DATA) render();
-        try {
-            worker.execute(() -> {
-                String[] outcome;
-                try { outcome = task.call(); } catch (Exception unexpected) { outcome = failed(Strings.modsError("", unexpected.toString())); }
-                String[] result = outcome;
-                main.post(() -> { modsBusy = false; note = result[0]; noteOk = result[1] != null; if (screen == Screen.DATA) render(); });
-            });
-        } catch (java.util.concurrent.RejectedExecutionException closing) {
-            modsBusy = false; note = ""; noteOk = false;
-        }
     }
 
     private void confirmDelete() {
