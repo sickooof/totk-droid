@@ -27,6 +27,17 @@ int main(void) {
     setenv("TOTK_LOW_MEMORY", "0", 1); totk_android_memory_defaults();
     assert(!getenv("TOTK_VK_STAGING_RETAIN_MB"));
     assert(!getenv("TOTK_VK_WB_AUTO_STAGING_MB"));
+    setenv("TOTK_LOW_MEMORY", "2", 1); totk_android_memory_defaults();
+    assert(!strcmp(getenv("TOTK_VK_STAGING_RETAIN_MB"), "16"));
+    assert(!strcmp(getenv("TOTK_VK_WB_AUTO_STAGING_MB"), "24"));
+    assert(!strcmp(getenv("TOTK_VK_REC_MEMORY_MB"), "64"));
+    assert(!strcmp(getenv("TOTK_VK_IMAGE_FREE_EMPTY"), "1"));
+    assert(!strcmp(getenv("TOTK_VK_IMAGE_BLOCK_MB"), "64"));
+    assert(!strcmp(getenv("TOTK_VK_IMAGE_PACK"), "1"));
+    assert(!strcmp(getenv("TOTK_VK_DESC_COMPACT"), "1"));
+    assert(!strcmp(getenv("TOTK_PSO_PREWARM"), "1"));
+    assert(!strcmp(getenv("TOTK_SEED_WARM_MB"), "32"));
+    for (unsigned i = 1; i < sizeof names / sizeof *names; i++) unsetenv(names[i]);
     setenv("TOTK_LOW_MEMORY", "1", 1); totk_android_memory_defaults();
     assert(!strcmp(getenv("TOTK_VK_STAGING_RETAIN_MB"), "8"));
     assert(!strcmp(getenv("TOTK_VK_WB_AUTO_STAGING_MB"), "12"));

@@ -113,7 +113,8 @@ def build_native(work, ndk, logs, *, release, jobs, setup=True):
     dev.fetch(*dev.VPX_SRC, work / 'src/libvpx', logs / 'fetch-libvpx.log')
     out = work / f'native-{"release" if release else "dev"}'
     make = ['make', '-C', HERE, 'TARGET=android', 'APP=1', f'NDK={ndk}', f'API={API}', f'VERSION={VERSION}', f'OUT={out}',
-            f'OPUS={opus}', f'VPX={vpx}', 'GPU=vk', f'DEV_BUILD={0 if release else 1}', f'PYTHON={sys.executable}', f'-j{jobs}', 'all']
+            f'OPUS={opus}', f'VPX={vpx}', 'GPU=vk', f'DEV_BUILD={0 if release else 1}',
+            *(('LTO=thin',) if release else ()), f'PYTHON={sys.executable}', f'-j{jobs}', 'all']
     if setup:
         hactool = load_helper(HERE / 'setup/hactool/deps.py', 'hactool_deps').prepare_hactool(work, logs / 'fetch-hactool-setup.log')
         capstone = load_helper(HERE / 'setup/rewrite/deps.py', 'capstone_deps').prepare_capstone(

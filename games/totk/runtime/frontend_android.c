@@ -2053,6 +2053,33 @@ static void game_menu_open(void) {
         fprintf(stderr, "[totk-app] in-game menu unavailable; game retained\n");
     }
 }
+static int g_mod_chord_latched;
+static void mod_menu_toggle(void) {
+    if (!g_activity) return;
+    JNIEnv *env = g_activity->env;
+    jclass cls = (*env)->GetObjectClass(env, g_activity->clazz);
+    jmethodID toggle = cls ? (*env)->GetMethodID(env, cls, "toggleModMenu", "()V") : NULL;
+    if (cls) (*env)->DeleteLocalRef(env, cls);
+    if (toggle && !(*env)->ExceptionCheck(env)) (*env)->CallVoidMethod(env, g_activity->clazz, toggle);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+    }
+}
+static void mod_chord_check_locked(void) {
+    const uint64_t chord = (1ull << SW_ZL) | (1ull << SW_RS);
+    uint64_t cur = g_keys | g_hat | g_trig;
+    int active = (cur & chord) == chord;
+    if (active && !g_mod_chord_latched) {
+        g_mod_chord_latched = 1;
+        g_keys &= ~chord;
+        g_trig &= ~chord;
+        pthread_mutex_unlock(&g_pad_mu);
+        mod_menu_toggle();
+        return;
+    }
+    if (!active) g_mod_chord_latched = 0;
+    pthread_mutex_unlock(&g_pad_mu);
+}
 static int game_menu_key(int code, int action, int flags) {
     if (code != AKEYCODE_BACK) return 0;
     if (action == AKEY_EVENT_ACTION_UP && !(flags & AKEY_EVENT_FLAG_CANCELED)) game_menu_open();
@@ -2081,7 +2108,7 @@ static int handle_input(AInputEvent *ev) {
         if (r & OVERLAY_CHORD_PASS) pad_key_locked(bit, act == AKEY_EVENT_ACTION_DOWN);
         g_pad_seen = 1;
         unsigned state = g_chord.minus;
-        pthread_mutex_unlock(&g_pad_mu);
+        mod_chord_check_locked();
         if (button != OVERLAY_CHORD_OTHER && chord_log()) chord_trace(button, action, r, state);
         if (r & OVERLAY_CHORD_CYCLE) {
             static const char *const names[] = {"off", "fps", "full"};
@@ -2105,7 +2132,7 @@ static int handle_input(AInputEvent *ev) {
         g_hat = hat; g_trig = trig;
         g_axes[0] = stick(lx); g_axes[1] = -stick(ly); g_axes[2] = stick(rx); g_axes[3] = -stick(ry);   /* Android: down is +y; Switch: up is + */
         g_pad_seen = 1;
-        pthread_mutex_unlock(&g_pad_mu);
+        mod_chord_check_locked();
         return 1;
     }
     return 0;

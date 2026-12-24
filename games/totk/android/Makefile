@@ -133,7 +133,8 @@ endif
 # out/..., the NDK as ndk/... (content audit F6; build_release.py also strips the debug info from the APK's copies).
 PREFIX_MAP := -ffile-prefix-map=$(abspath $(TOTK)/../..)/= -ffile-prefix-map=$(abspath $(OUT))/=out/ \
   $(if $(NDK),-ffile-prefix-map=$(abspath $(NDK))/=ndk/)
-COMMON := $(PREFIX_MAP) -O2 -g $(PICFLAG) -fno-omit-frame-pointer -D_GNU_SOURCE -DTOTK_DEV_BUILD=$(DEV_BUILD) $(VDEF) $(PINS_DEF) -I$(OUT) -I$(TOTK)/runtime \
+OPT_FLAG := $(if $(filter 0,$(DEV_BUILD)),-O3,-O2)
+COMMON := $(PREFIX_MAP) $(OPT_FLAG) -g $(PICFLAG) -fno-omit-frame-pointer -D_GNU_SOURCE -DTOTK_DEV_BUILD=$(DEV_BUILD) $(VDEF) $(PINS_DEF) -I$(OUT) -I$(TOTK)/runtime \
   -I$(TOTK)/third_party/d2r_gfx/gfx/nvn -I$(TOTK)/third_party/d2r_gfx/gfx/nvn/include
 COMMON += $(PROFILE_FLAGS) $(PGO_CFLAGS)
 PSO_COLLECT ?= 0

@@ -39,7 +39,7 @@ final class Settings {
         new Option("render_res", PERFORMANCE, "game", "game", "1280x720", "1152x648", "960x540"),
         new Option("latency", PERFORMANCE, "balanced", "responsive", "balanced", "smoothest"),
         new Option("gpu_feed", PERFORMANCE, "off", "off", "on"),
-        new Option("low_memory", PERFORMANCE, "off", "off", "on"),
+        new Option("low_memory", PERFORMANCE, "off", "off", "balanced", "on"),
         new Option("upscaler", PICTURE, "off", "off", "fsr", "sgsr"),
         new Option("sharpness_fsr", PICTURE, "20"),
         new Option("sharpness_sgsr", PICTURE, "50"),
@@ -278,6 +278,7 @@ final class Settings {
             default: break;
         }
         if (get("low_memory").equals("on")) line(out, "TOTK_LOW_MEMORY=1");
+        else if (get("low_memory").equals("balanced")) line(out, "TOTK_LOW_MEMORY=2");
         line(out, "TOTK_OPERATION_MODE=" + get("console_mode"));
         String aspect = get("aspect_ratio");
         if (aspect.equals("stretch")) line(out, "TOTK_PRESENT_STRETCH=1");

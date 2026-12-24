@@ -202,11 +202,16 @@ public final class TotkActivity extends NativeActivity {
     @Override protected void onCreate(Bundle state) {
         ExitNotice.attach(this);
         super.onCreate(state);
+        try {
+            android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+            if (pm != null && pm.isSustainedPerformanceModeSupported()) {
+                getWindow().setSustainedPerformanceMode(true);
+            }
+        } catch (RuntimeException ignored) {
+        }
         touch = new com.aure.totk.touch.TouchOverlay(this);
         modMenu = new com.aure.totk.modmenu.ModMenuOverlay(this);
-        touch.setModHook(() -> {
-            if (modMenu != null) modMenu.open();
-        });
+        touch.setModHook(this::toggleModMenu);
         registerGameMenuBack();
         // NativeActivity synchronously loads totk.env in ANativeActivity_onCreate.
         // Query only after super, before constructing a controller or display listener.
@@ -264,6 +269,12 @@ public final class TotkActivity extends NativeActivity {
         // devices are API 33+, where the predictive-back dispatcher is available.
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::showGameMenu);
+    }
+    public void toggleModMenu() {
+        runOnUiThread(() -> {
+            if (!resumed || gameMenuOpen || isFinishing()) return;
+            if (modMenu != null) modMenu.toggle();
+        });
     }
     public void showGameMenu() {
         if (!resumed || gameMenuOpen || isFinishing()) return;

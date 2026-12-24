@@ -173,10 +173,7 @@ public final class ModMenuOverlay {
     public void resume() {
         resumed = true;
         pillTries = 0;
-        if (closed) return;
         main.removeCallbacks(retryPillTask);
-        // Post slightly delayed so TouchOverlay attaches first and our sub-window stays cleanly on top.
-        main.postDelayed(retryPillTask, 150);
     }
 
     public void pause() {
@@ -514,17 +511,11 @@ public final class ModMenuOverlay {
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setPadding(0, px(8), 0, 0);
 
-        TextView tuckBtn = new TextView(activity);
-        tuckBtn.setText(tucked ? "Show Pill" : "Hide Pill Edge");
-        tuckBtn.setTextColor(COL_MUTED);
-        tuckBtn.setTextSize(12f);
-        tuckBtn.setPadding(px(10), px(6), px(10), px(6));
-        tuckBtn.setBackground(roundRect(COL_CARD_BG, 0x44A2B1C4, 1f, 8, 8, 8, 8));
-        tuckBtn.setOnClickListener(v -> {
-            setTucked(!tucked);
-            tuckBtn.setText(tucked ? "Show Pill" : "Hide Pill Edge");
-        });
-        footer.addView(tuckBtn);
+        TextView shortcutHint = new TextView(activity);
+        shortcutHint.setText("Shortcut: ZL/LT + R3");
+        shortcutHint.setTextColor(COL_MUTED);
+        shortcutHint.setTextSize(11.5f);
+        footer.addView(shortcutHint);
 
         View spacer = new View(activity);
         footer.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));

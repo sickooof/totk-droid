@@ -20,7 +20,7 @@ ALLOWED = {'TOTK_FPS60', 'TOTK_GPU_TIME', 'TOTK_FRAMEGEN', 'TOTK_REALTIME', 'TOT
            'TOTK_POST_SGSR_SHARPNESS', 'TOTK_FXAA', 'TOTK_POST_AA', 'TOTK_SHADOW_RES', 'TOTK_OPERATION_MODE',
            'TOTK_NATIVE_UI', 'TOTK_ASPECT', 'TOTK_PRESENT_STRETCH', 'TOTK_OVERLAY', 'TOTK_OVERLAY_POS', 'TOTK_COMPANION', 'TOTK_FACE_BUTTONS',
            'TOTK_AUDIO_PREFILL_MS', 'TOTK_LOCALE', 'TOTK_LANG', 'TOTK_DATA_DIR', 'TOTK_RUMBLE', 'TOTK_RUMBLE_GAIN', 'TOTK_GYRO',
-           'TOTK_AUTOLOAD', 'TOTK_VK_SPLIT_PASS_DRAWS', 'TOTK_ADPF_GPU', 'TOTK_FPS60_HYSTERESIS',
+           'TOTK_AUTOLOAD', 'TOTK_VK_SPLIT_PASS_DRAWS', 'TOTK_ADPF_GPU', 'TOTK_LOW_MEMORY', 'TOTK_FPS60_HYSTERESIS',
            'TOTK_UNCAPPED', 'TOTK_UNCAPPED_HZ', 'TOTK_UNCAPPED_INTERVAL', 'TOTK_UNCAPPED_DISPLAY_LOCK',
            'TOTK_FRAME_RATE_HINT', 'TOTK_FRAME_RATE_HINT_HZ'}
 FRONTEND = TOTK / 'runtime/frontend_android.c'
@@ -233,8 +233,11 @@ class SettingsTests(unittest.TestCase):
     def test_low_memory_is_independent_of_graphics_preset(self):
         off = self.env(render_res='960x540')
         on = self.env(render_res='960x540', low_memory='on')
+        balanced = self.env(render_res='960x540', low_memory='balanced')
         self.assertIn('TOTK_LOW_MEMORY=1', on)
+        self.assertIn('TOTK_LOW_MEMORY=2', balanced)
         self.assertEqual([line for line in on if line != 'TOTK_LOW_MEMORY=1'], off)
+        self.assertEqual([line for line in balanced if line != 'TOTK_LOW_MEMORY=2'], off)
         self.assertEqual(self.env(render_res='960x540', low_memory='invalid'), off)
         values = self.values(self.run_probe('apply balanced low_memory=on')[0])
         self.assertEqual(values['low_memory'], 'on')

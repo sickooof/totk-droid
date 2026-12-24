@@ -294,8 +294,8 @@ final class Strings {
             case "gpu_feed": return "Sends smaller batches of work to the GPU earlier and asks Android for clocks that keep up. "
                     + "A little more GPU and CPU clock means more power and heat. On by default on devices where it was "
                     + "measured to help (Snapdragon 8 Elite class); has no effect with frame generation.";
-            case "low_memory": return "Enable this if Android closes the game while loading or exploring. The game keeps less "
-                    + "rendering data in memory and may briefly stutter when new effects appear. This keeps your picture settings. "
+            case "low_memory": return "Balanced (12 GB) keeps Vulkan descriptors compact while retaining shader prewarm and "
+                    + "moderate staging pools for smooth play; On uses tighter 8 GB limits if Android closes the game. "
                     + "Close and relaunch the game to apply it.";
             case "upscaler": return "How the picture is enlarged to the screen. FSR 1 is AMD's edge-aware upscaler; Snapdragon GSR is "
                     + "Qualcomm's, made for Adreno GPUs. Off uses plain filtering.";
@@ -332,7 +332,8 @@ final class Strings {
         switch (key) {
             case "frame_rate": return value.equals("unlimited") ? "Unlimited" : value + " fps";
             case "frame_gen": return value.equals("on") ? "Interpolation" : "Off";
-            case "gpu_feed": case "low_memory": return value.equals("on") ? "On" : "Off";
+            case "gpu_feed": return value.equals("on") ? "On" : "Off";
+            case "low_memory": return value.equals("on") ? "On (8 GB)" : value.equals("balanced") ? "Balanced (12 GB)" : "Off";
             case "aspect_ratio": return value.equals("stretch") ? "Stretch to fill" : value;
             case "render_res": return value.equals("game") ? "Game default" : value.replace("x", " × ");
             case "upscaler": return upscalerName(value);
