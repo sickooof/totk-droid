@@ -28,7 +28,6 @@ import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 import java.text.NumberFormat;
 import java.util.List;
@@ -1260,6 +1259,7 @@ public final class ModMenuOverlay {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBackground(roundRect(COL_CARD_BG, COL_BORDER, 1f, 10, 10, 10, 10));
         row.setPadding(px(12), px(9), px(12), px(9));
+        row.setClickable(true);
 
         LinearLayout texts = new LinearLayout(activity);
         texts.setOrientation(LinearLayout.VERTICAL);
@@ -1286,16 +1286,41 @@ public final class ModMenuOverlay {
 
         row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        Switch sw = new Switch(activity);
-        sw.setChecked(initial);
-        sw.setOnCheckedChangeListener((buttonView, isChecked) -> cb.onChanged(isChecked));
-        row.addView(sw, marginLp(px(10), 0, 0, 0));
+        final boolean[] state = {initial};
+        final TextView pill = new TextView(activity);
+        pill.setTextSize(12f);
+        pill.setTypeface(Typeface.DEFAULT_BOLD);
+        pill.setGravity(Gravity.CENTER);
+        pill.setMinWidth(px(58));
+        pill.setPadding(px(14), px(7), px(14), px(7));
+        styleTogglePill(pill, state[0]);
+
+        View.OnClickListener toggleClick = v -> {
+            state[0] = !state[0];
+            styleTogglePill(pill, state[0]);
+            cb.onChanged(state[0]);
+        };
+        row.setOnClickListener(toggleClick);
+        pill.setOnClickListener(toggleClick);
+        row.addView(pill, marginLp(px(10), 0, 0, 0));
 
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.bottomMargin = px(7);
         row.setLayoutParams(rlp);
         return row;
+    }
+
+    private void styleTogglePill(TextView pill, boolean on) {
+        if (on) {
+            pill.setText("ON");
+            pill.setTextColor(0xFF0E131D);
+            pill.setBackground(roundRect(COL_CYAN, COL_CYAN, 1.2f, 10, 10, 10, 10));
+        } else {
+            pill.setText("OFF");
+            pill.setTextColor(COL_MUTED);
+            pill.setBackground(roundRect(COL_CARD_ALT, 0x66A2B1C4, 1.2f, 10, 10, 10, 10));
+        }
     }
 
     private TextView makeHookBadge(boolean verified) {
