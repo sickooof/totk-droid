@@ -149,6 +149,13 @@ void Java_com_aure_totk_touch_TouchNative_nativeGyro(
     runtime_motion_set_tuning((double)sens, (double)deadzone_deg);
 }
 
+static int touch_button_held(uint64_t bit) {
+    pthread_mutex_lock(&g_touch_mu);
+    int held = (g_touch_buttons & (1ull << bit)) != 0ull;
+    pthread_mutex_unlock(&g_touch_mu);
+    return held;
+}
+
 static int32_t touch_pick(int32_t a, int32_t b) {
     return (b < 0 ? -b : b) > (a < 0 ? -a : a) ? b : a;
 }

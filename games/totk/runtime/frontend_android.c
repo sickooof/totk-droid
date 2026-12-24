@@ -2215,6 +2215,12 @@ void runtime_gamepad_read(RuntimeGamepadState *out) {
     touch_merge(out);
     pthread_mutex_unlock(&g_pad_mu);
 }
+int runtime_android_button_a_held(void) {
+    pthread_mutex_lock(&g_pad_mu);
+    int held = (g_keys & (1ull << SW_A)) != 0ull;
+    pthread_mutex_unlock(&g_pad_mu);
+    return held || touch_button_held(SW_A);
+}
 int runtime_front_request_close(void) {
     if (!runtime_fs_begin_close()) {
         __android_log_print(ANDROID_LOG_WARN, "TotkSetup", "close game: pid=%d save=busy; native exit refused", getpid());

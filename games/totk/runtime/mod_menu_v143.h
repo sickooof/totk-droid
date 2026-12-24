@@ -542,9 +542,21 @@ static void mm_tick_unbreakable(uintptr_t main_base) {
     mm_tick_durability_cat(g, part, "Shield", "Content.Name", "Content.Life", 20u, g_dur_shields);
 }
 
+extern int runtime_android_button_a_held(void);
+static _Atomic int g_glide_applied = 0;
+static _Atomic int g_glide_supported = -1;
+static int mm_set_glider_speed(int enable);
+
+static void mm_sync_glider_speed(int want) {
+    if (atomic_load_explicit(&g_glide_supported, memory_order_acquire) == 0) return;
+    if (atomic_load_explicit(&g_glide_applied, memory_order_acquire) == (want ? 1 : 0)) return;
+    mm_set_glider_speed(want ? 1 : 0);
+}
+
 static void mm_update_pending_flag_locked(void) {
     int any = g_mod_req.active || g_mod.lock_health || g_mod.lock_no_gloom ||
-              g_mod.lock_battery || g_mod.lock_unbreakable_weapons;
+              g_mod.lock_battery || g_mod.lock_unbreakable_weapons ||
+              g_mod.tweak_fast_glide;
     mod_menu_set_pending(any);
 }
 
@@ -588,7 +600,10 @@ static int mm_world_settled(uintptr_t main_base, uint64_t frame, int *pause_menu
 }
 
 static void mod_menu_tick(uintptr_t main_base, uint64_t frame) {
-    if (!main_base || runtime_android_game_paused() || runtime_fs_save_busy()) return;
+    if (!main_base || runtime_android_game_paused() || runtime_fs_save_busy()) {
+        mm_sync_glider_speed(0);
+        return;
+    }
 
     pthread_mutex_lock(&g_mod_mu);
     if (g_mod_req.active && !g_mod_req.done) {
@@ -618,8 +633,12 @@ static void mod_menu_tick(uintptr_t main_base, uint64_t frame) {
     int hp = g_mod.lock_health;
     int gloom = g_mod.lock_no_gloom;
     int dur = g_mod.lock_unbreakable_weapons;
+    int fast_glide = g_mod.tweak_fast_glide;
     mm_update_pending_flag_locked();
     pthread_mutex_unlock(&g_mod_mu);
+
+    /* MyNXCheats №19 gates 0x02D01D70 on holding A (button bit 0). Never leave it forced on during normal jumps. */
+    mm_sync_glider_speed(fast_glide && runtime_android_button_a_held());
 
     if (!bat && !hp && !gloom && !dur) return;
     if ((frame % 3u) != 0u) return;
@@ -740,14 +759,22 @@ static int mm_set_glider_speed(int enable) {
     const uint32_t fast_val = 0x3F28F5C3u;  /* ~2.0x glider speed */
     uint32_t cur = 0;
     if (!mm_rd(main_base + off, &cur, 4)) return 0;
-    if (cur != orig_val && cur != fast_val) return 0;
+    if (cur != orig_val && cur != fast_val) {
+        atomic_store_explicit(&g_glide_supported, 0, memory_order_release);
+        return 0;
+    }
+    atomic_store_explicit(&g_glide_supported, 1, memory_order_release);
     uint32_t want = enable ? fast_val : orig_val;
-    if (cur == want) return 1;
+    if (cur == want) {
+        atomic_store_explicit(&g_glide_applied, enable ? 1 : 0, memory_order_release);
+        return 1;
+    }
     uintptr_t addr = main_base + off;
     uintptr_t page = addr & ~(uintptr_t)0xfffu;
     if (mprotect((void *)page, 0x1000u, PROT_READ | PROT_WRITE) != 0) return 0;
     memcpy((void *)addr, &want, 4);
     mprotect((void *)page, 0x1000u, PROT_READ);
+    atomic_store_explicit(&g_glide_applied, enable ? 1 : 0, memory_order_release);
     return 1;
 }
 
@@ -794,8 +821,10 @@ static jstring JNICALL mod_menu_native_set_tweaks(
     mc_set_flag(MC_FLAG_DMG_MULT, dm == 1 ? 0u : (uint32_t)dm);
     mc_set_flag(MC_FLAG_SPEED2X, (uint32_t)g_mod.tweak_swim2x);
     mc_set_flag(MC_FLAG_HIGH_JUMP, (uint32_t)g_mod.tweak_high_jump);
+    mm_update_pending_flag_locked();
     pthread_mutex_unlock(&g_mod_mu);
-    int glide_ok = mm_set_glider_speed(fast_glide ? 1 : 0);
+    /* Always return glider float to normal until A is actually held in-game. */
+    int glide_ok = mm_set_glider_speed(fast_glide && !runtime_android_game_paused() && runtime_android_button_a_held());
     char json[192];
     snprintf(json, sizeof json,
              "{\"ok\":true,\"stubbed\":false,\"glideOk\":%s,\"message\":\"Tweaks applied live\"}",

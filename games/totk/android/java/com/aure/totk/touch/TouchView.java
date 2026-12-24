@@ -370,10 +370,14 @@ final class TouchView extends View {
         }
         return !(pos && neg);
     }
+    private boolean rStickActive() {
+        return showRStick && !(swipeLook && TouchLayout.PRESET_MOBILE.equals(layoutPreset));
+    }
     private boolean inStick(int si, float x, float y) {
         float W = getWidth(), H = getHeight(), u = W / 100f;
         TouchLayout.StickDef st = sticks[si];
-        float cx = st.cx * u, cy = st.cy * H / 100f, rad = st.r * u * 1.35f;
+        float scale = (si == 1) ? 1.02f : 1.35f;
+        float cx = st.cx * u, cy = st.cy * H / 100f, rad = st.r * u * scale;
         float dx = x - cx, dy = y - cy;
         return dx * dx + dy * dy <= rad * rad;
     }
@@ -552,7 +556,7 @@ final class TouchView extends View {
                 lOriginX = sticks[0].cx * u;
                 lOriginY = sticks[0].cy * H / 100f;
                 lStickX = x; lStickY = y;
-            } else if (showRStick && inStick(1, x, y) && rightStickPtrId == -1) {
+            } else if (rStickActive() && inStick(1, x, y) && rightStickPtrId == -1) {
                 rightStickPtrId = id;
                 rOriginX = x;
                 rOriginY = y;
@@ -821,7 +825,7 @@ final class TouchView extends View {
             }
             drawStick(c, sticks[0], u, H, leftStickPtrId != -1, lOriginX, lOriginY, lStickX, lStickY,
                     0xCCFFFFFF, false);
-            if (showRStick) {
+            if (rStickActive()) {
                 drawStick(c, sticks[1], u, H, rightStickPtrId != -1, rOriginX, rOriginY, rStickX, rStickY,
                         0xCC66E2C8, false);
             }

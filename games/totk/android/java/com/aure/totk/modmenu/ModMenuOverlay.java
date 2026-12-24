@@ -1016,7 +1016,7 @@ public final class ModMenuOverlay {
 
         View r9 = makeToggleRow(
                 "Faster Gliding",
-                "Boosts paraglider forward cruise velocity (2x).",
+                "Hold A while gliding for 2x glide speed (normal jump/glide when released).",
                 tweaks.fastGlide,
                 bridge.isHookVerified("fast_glide"),
                 checked -> {

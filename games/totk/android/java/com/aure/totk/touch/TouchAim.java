@@ -10,27 +10,42 @@ import android.content.SharedPreferences;
  * Fling momentum and overlapping fling carry are preserved.
  */
 final class TouchAim {
-    float sensX = 1, sensY = 1, curve = 1.2f, offset = 0.1f,
-            smoothMs = 15, tau = 90, cutMs = 300, rampMs = 60,
-            minFling = 700, backlogMs = 0, headroom = 1;
+    float sensX = 1.25f, sensY = 1.1f, curve = 1.05f, offset = 0.26f,
+            smoothMs = 6f, tau = 45f, cutMs = 180f, rampMs = 40f,
+            minFling = 600f, backlogMs = 0f, headroom = 1f;
     boolean invertY;
 
-    private static final float V0 = 1200f;
+    private static final float V0 = 500f;
+    static final int TUNING_VER = 2;
 
     private boolean down, coasting;
     private float accX, accY, vx, vy, v0x, v0y, coastT;
     private float debt, dirX, dirY, carryX, carryY, carryT;
 
     void load(SharedPreferences sp) {
-        sensX = sp.getFloat("sensX", 1f);
-        sensY = sp.getFloat("sensY", 1f);
-        curve = sp.getFloat("curve", 1.2f);
-        offset = sp.getFloat("offset", 0.1f);
-        smoothMs = sp.getFloat("smooth", 15f);
-        tau = Math.max(1f, sp.getFloat("tau", 90f));
-        cutMs = sp.getFloat("cut", 300f);
-        rampMs = Math.max(1f, sp.getFloat("ramp", 60f));
-        minFling = sp.getFloat("minfling", 700f);
+        if (sp.getInt("aimTuningVer", 1) < TUNING_VER) {
+            sp.edit()
+                    .putInt("aimTuningVer", TUNING_VER)
+                    .putFloat("sensX", 1.25f)
+                    .putFloat("sensY", 1.1f)
+                    .putFloat("curve", 1.05f)
+                    .putFloat("offset", 0.26f)
+                    .putFloat("smooth", 6f)
+                    .putFloat("tau", 45f)
+                    .putFloat("cut", 180f)
+                    .putFloat("ramp", 40f)
+                    .putFloat("minfling", 600f)
+                    .apply();
+        }
+        sensX = sp.getFloat("sensX", 1.25f);
+        sensY = sp.getFloat("sensY", 1.1f);
+        curve = sp.getFloat("curve", 1.05f);
+        offset = sp.getFloat("offset", 0.26f);
+        smoothMs = sp.getFloat("smooth", 6f);
+        tau = Math.max(1f, sp.getFloat("tau", 45f));
+        cutMs = sp.getFloat("cut", 180f);
+        rampMs = Math.max(1f, sp.getFloat("ramp", 40f));
+        minFling = sp.getFloat("minfling", 600f);
         backlogMs = sp.getFloat("backlog", 0f);
         headroom = Math.max(1f, sp.getFloat("headroom", 1f));
         invertY = sp.getBoolean("invertY", false);
