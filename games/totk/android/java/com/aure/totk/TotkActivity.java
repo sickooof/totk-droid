@@ -68,6 +68,7 @@ public final class TotkActivity extends NativeActivity {
     private static native boolean nativeGameDisplayPauseEnabled();
     /** UI-thread policy log: awake=0, pause-applied=1, external skip=2, opt-out=3, unknown-retained=4. */
     static native void nativeGameDisplayDecision(int owner, int external, int decision);
+    public static native void nativeModMenuOpen(boolean open);
     private static native String nativeBootProgress(long[] counts);
 
     /** The overlay's background sampler uses the sticky system snapshot when battery sysfs is unreadable. */
@@ -267,6 +268,11 @@ public final class TotkActivity extends NativeActivity {
         runOnUiThread(() -> {
             if (!resumed || gameMenuOpen || isFinishing()) return;
             if (modMenu != null) modMenu.toggle();
+        });
+    }
+    public void onModMenuNav(int action) {
+        runOnUiThread(() -> {
+            if (modMenu != null && modMenu.isOpen()) modMenu.onControllerAction(action);
         });
     }
     public void showGameMenu() {

@@ -2054,6 +2054,30 @@ static void game_menu_open(void) {
     }
 }
 static int g_mod_chord_latched;
+static _Atomic int g_mod_menu_open;
+static int g_mod_nav_hat_x, g_mod_nav_hat_y, g_mod_nav_stk_x, g_mod_nav_stk_y;
+void runtime_android_mod_menu_open(JNIEnv *env, jclass cls, jboolean open) {
+    (void)env; (void)cls;
+    atomic_store_explicit(&g_mod_menu_open, open ? 1 : 0, memory_order_release);
+    pthread_mutex_lock(&g_pad_mu);
+    if (open) {
+        g_keys = g_hat = g_trig = g_edges = 0;
+        memset(g_axes, 0, sizeof g_axes);
+    }
+    g_mod_nav_hat_x = g_mod_nav_hat_y = g_mod_nav_stk_x = g_mod_nav_stk_y = 0;
+    pthread_mutex_unlock(&g_pad_mu);
+}
+static void mod_menu_nav(int action) {
+    if (!g_activity || action <= 0) return;
+    JNIEnv *env = g_activity->env;
+    jclass cls = (*env)->GetObjectClass(env, g_activity->clazz);
+    jmethodID mid = cls ? (*env)->GetMethodID(env, cls, "onModMenuNav", "(I)V") : NULL;
+    if (cls) (*env)->DeleteLocalRef(env, cls);
+    if (mid && !(*env)->ExceptionCheck(env)) (*env)->CallVoidMethod(env, g_activity->clazz, mid, (jint)action);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+    }
+}
 static void mod_menu_toggle(void) {
     if (!g_activity) return;
     JNIEnv *env = g_activity->env;
@@ -2092,11 +2116,36 @@ static int handle_input(AInputEvent *ev) {
             (AKeyEvent_getEventTime(ev) < game_input_after_ns || AKeyEvent_getDownTime(ev) < game_input_after_ns)) return 1;
     if (type == AINPUT_EVENT_TYPE_MOTION && AMotionEvent_getEventTime(ev) < game_input_after_ns) return 1;
     int pad = (src & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD || (src & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK || (src & AINPUT_SOURCE_DPAD) == AINPUT_SOURCE_DPAD;
+    int mod_open = atomic_load_explicit(&g_mod_menu_open, memory_order_acquire);
     if (type == AINPUT_EVENT_TYPE_KEY) {
         int code = AKeyEvent_getKeyCode(ev), act = AKeyEvent_getAction(ev);
         if (game_menu_key(code, act, AKeyEvent_getFlags(ev))) return 1;
         int bit = switch_bit(code); if (bit < 0) return 0;
         if (act != AKEY_EVENT_ACTION_DOWN && act != AKEY_EVENT_ACTION_UP) return 1;
+        if (mod_open) {
+            if (act == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getRepeatCount(ev) == 0) {
+                int nav = 0;
+                switch (code) {
+                    case AKEYCODE_DPAD_UP: nav = 1; break;
+                    case AKEYCODE_DPAD_DOWN: nav = 2; break;
+                    case AKEYCODE_DPAD_LEFT: nav = 3; break;
+                    case AKEYCODE_DPAD_RIGHT: nav = 4; break;
+                    case AKEYCODE_BUTTON_A: nav = 5; break;
+                    case AKEYCODE_BUTTON_B: nav = 6; break;
+                    case AKEYCODE_BUTTON_L1: nav = 7; break;
+                    case AKEYCODE_BUTTON_R1: nav = 8; break;
+                    case AKEYCODE_BUTTON_L2: nav = 9; break;
+                    case AKEYCODE_BUTTON_R2: nav = 10; break;
+                    case AKEYCODE_BUTTON_X: nav = 11; break;
+                    case AKEYCODE_BUTTON_Y: nav = 12; break;
+                    case AKEYCODE_BUTTON_START: nav = 6; break;
+                    case AKEYCODE_BUTTON_THUMBR: mod_menu_nav(0); break;
+                    default: break;
+                }
+                if (nav > 0) mod_menu_nav(nav);
+            }
+            return 1;
+        }
         unsigned button = bit == SW_MINUS ? OVERLAY_CHORD_MINUS : bit == SW_R ? OVERLAY_CHORD_R : OVERLAY_CHORD_OTHER;
         unsigned action = act == AKEY_EVENT_ACTION_UP ?
                 (AKeyEvent_getFlags(ev) & AKEY_EVENT_FLAG_CANCELED ? OVERLAY_CHORD_CANCEL : OVERLAY_CHORD_RELEASE) :
@@ -2125,6 +2174,17 @@ static int handle_input(AInputEvent *ev) {
         float lt = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_LTRIGGER, 0), rt = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_RTRIGGER, 0);
         float br = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_BRAKE, 0), gas = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_GAS, 0);
         if (br > lt) lt = br; if (gas > rt) rt = gas;
+        if (mod_open) {
+            int nhx = hx < -0.5f ? -1 : hx > 0.5f ? 1 : 0;
+            int nhy = hy < -0.5f ? -1 : hy > 0.5f ? 1 : 0;
+            int nsx = lx < -0.65f ? -1 : lx > 0.65f ? 1 : 0;
+            int nsy = ly < -0.65f ? -1 : ly > 0.65f ? 1 : 0;
+            if (nhy != g_mod_nav_hat_y) { g_mod_nav_hat_y = nhy; if (nhy < 0) mod_menu_nav(1); else if (nhy > 0) mod_menu_nav(2); }
+            if (nhx != g_mod_nav_hat_x) { g_mod_nav_hat_x = nhx; if (nhx < 0) mod_menu_nav(3); else if (nhx > 0) mod_menu_nav(4); }
+            if (nsy != g_mod_nav_stk_y) { g_mod_nav_stk_y = nsy; if (nsy < 0) mod_menu_nav(1); else if (nsy > 0) mod_menu_nav(2); }
+            if (nsx != g_mod_nav_stk_x) { g_mod_nav_stk_x = nsx; if (nsx < 0) mod_menu_nav(3); else if (nsx > 0) mod_menu_nav(4); }
+            return 1;
+        }
         uint64_t hat = (hx < -0.5f ? 1ull << SW_LEFT : 0) | (hx > 0.5f ? 1ull << SW_RIGHT : 0) | (hy < -0.5f ? 1ull << SW_UP : 0) | (hy > 0.5f ? 1ull << SW_DOWN : 0);
         uint64_t trig = (lt > 0.5f ? 1ull << SW_ZL : 0) | (rt > 0.5f ? 1ull << SW_ZR : 0);
         pthread_mutex_lock(&g_pad_mu);

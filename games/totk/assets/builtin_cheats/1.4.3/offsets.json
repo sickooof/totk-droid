@@ -51,58 +51,56 @@
       "notes": "Verified 1.4.3 GUARD_SHA256 GameDataMgr PlayerStatus.BreakLife zeroing on frame-end tick."
     },
     "stamina_lock": {
-      "verified": false,
-      "kind": "tick_write",
-      "read_flags": ["PlayerStatus.MaxStamina", "PlayerStatus.ExtraStamina"],
-      "address": null,
-      "value_type": "float",
-      "notes": "Stubbed: current stamina is not stored in GameData; requires verified 1.4.3 (277178B7DBA1B6D4) offset (1.4.2 5CB42B1CF25469FB offsets do not apply)."
+      "verified": true,
+      "kind": "trampoline_flag",
+      "address": "0x31d398",
+      "value_type": "insn",
+      "notes": "Verified 1.4.3 (277178B7DBA1B6D4) live trampoline via mod_cheats_v143.h (MyNXCheats)."
     },
     "battery_lock": {
       "verified": true,
-      "kind": "tick_call",
+      "kind": "tick_call_and_trampoline",
       "flag_hash": "0x613f16d",
       "fn_refill": "0x1fa4fec",
-      "notes": "Verified in companion_actions.c: checks BATTERY_OWNED and calls F_REFILL(battery, 1) on frame-end tick when SHA-256 prologue guard passes."
+      "notes": "Verified in companion_actions.c (F_REFILL) + mod_cheats_v143.h (0x78251c, 0x782568)."
     },
     "unbreakable_weapons": {
       "verified": true,
-      "kind": "gamedata_commit",
-      "notes": "Verified 1.4.3 GUARD_SHA256 GameDataMgr Pouch.{Weapon,Bow,Shield}.Content.Life restoration on frame-end tick."
+      "kind": "trampoline_and_gamedata",
+      "address": "0x282e58",
+      "notes": "Verified 1.4.3 (277178B7DBA1B6D4) live durability trampolines (0x282e58, 0x2829f4, 0x21eca9c) + GameData restoration."
     },
     "zonai_device_durability": {
-      "verified": false,
-      "kind": "code_patch",
-      "address": null,
-      "patch_bytes": null,
-      "notes": "Stubbed: drop verified 1.4.3 Zonai device lifetime/wing timer code patch here."
+      "verified": true,
+      "kind": "trampoline_flag",
+      "address": "0x1ccc718",
+      "notes": "Verified 1.4.3 (277178B7DBA1B6D4) live trampoline via mod_cheats_v143.h (MyNXCheats)."
     },
     "damage_multiplier": {
-      "verified": false,
-      "kind": "code_patch",
-      "multipliers": [1, 2, 5, 10, 30],
-      "address": null,
-      "patch_bytes": null,
-      "notes": "Stubbed: drop verified 1.4.3 player attack damage multiplier hook/patch here."
+      "verified": true,
+      "kind": "trampoline_flag",
+      "multipliers": [1, 2, 4, 10, 30],
+      "address": "0x335c40",
+      "notes": "Verified 1.4.3 (277178B7DBA1B6D4) live trampolines (0x335c40, 0x335ca0)."
     },
     "swim_speed_2x": {
-      "verified": false,
-      "kind": "float_or_patch",
-      "address": null,
+      "verified": true,
+      "kind": "trampoline_flag",
+      "address": "0x47e09c",
       "value": 2.0,
-      "notes": "Stubbed: drop verified 1.4.3 swim speed multiplier offset/patch here."
+      "notes": "Verified 1.4.3 (277178B7DBA1B6D4) Movement Speed 2x trampoline (0x47e09c)."
     },
     "high_jump": {
-      "verified": false,
-      "kind": "float_or_patch",
-      "address": null,
-      "notes": "Stubbed: drop verified 1.4.3 jump impulse/height offset/patch here."
+      "verified": true,
+      "kind": "trampoline_flag",
+      "address": "0xbd3788",
+      "notes": "Verified 1.4.3 (277178B7DBA1B6D4) Jump Higher trampoline (0xbd3788)."
     },
     "fast_glide": {
-      "verified": false,
-      "kind": "float_or_patch",
-      "address": null,
-      "notes": "Stubbed: drop verified 1.4.3 paraglider horizontal speed offset/patch here."
+      "verified": true,
+      "kind": "rodata_float",
+      "address": "0x2d01d70",
+      "notes": "Verified 1.4.3 (277178B7DBA1B6D4) Glider Speed 2.0x float constant toggle (0x2d01d70)."
     }
   },
   "map_teleport_locations": {

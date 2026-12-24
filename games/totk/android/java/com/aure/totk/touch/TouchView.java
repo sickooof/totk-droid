@@ -32,8 +32,8 @@ final class TouchView extends View {
     private TouchLayout.Btn[] bs = TouchLayout.defaults();
     private TouchLayout.StickDef[] sticks = TouchLayout.defaultSticks();
     private final TouchLayout.Btn sys = new TouchLayout.Btn("", 0, 0, 4.9f, 3.5f, 100, -1, 0, 0);
-    private final boolean[] toggled = new boolean[bs.length];
-    private final float[] anim = new float[bs.length];
+    private boolean[] toggled = new boolean[bs.length];
+    private float[] anim = new float[bs.length];
     private final SparseArray<Ptr> ptrs = new SparseArray<>();
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), tp = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -59,6 +59,11 @@ final class TouchView extends View {
     private float stickSensX = 0.85f, stickSensY = 0.75f, rstickDz = 0.05f, stickCurve = 1.80f;
     private float gyroSens = 1f, gyroDz = 0.6f;
     private int gyroToggleIdx = -1;
+    private String layoutPreset = TouchLayout.PRESET_XBOX;
+    private final android.os.Handler macroHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private int macroGen;
+    private long macroMask;
+    private int macroRx, macroRy;
 
     // Explicit multi-touch pointer assignments so Left Stick + Right Stick + Buttons never fight
     private int leftStickPtrId = -1, rightStickPtrId = -1, aimPtrId = -1;
@@ -113,20 +118,30 @@ final class TouchView extends View {
     }
 
     private void loadSavedLayout(SharedPreferences sp) {
-        TouchLayout.Btn[] defBtns = TouchLayout.defaults();
+        layoutPreset = sp.getString("layoutPreset", TouchLayout.PRESET_XBOX);
+        String pfx = "layout_" + layoutPreset + "_";
+        TouchLayout.Btn[] defBtns = TouchLayout.defaults(layoutPreset);
+        if (bs.length != defBtns.length) {
+            bs = new TouchLayout.Btn[defBtns.length];
+            anim = new float[defBtns.length];
+            toggled = new boolean[defBtns.length];
+        }
+        gyroToggleIdx = -1;
         for (int i = 0; i < defBtns.length; i++) {
             TouchLayout.Btn d = defBtns[i];
-            String pre = "layout_btn_" + d.id + "_";
+            if ("Gyro".equals(d.id)) gyroToggleIdx = i;
+            String pre = pfx + "btn_" + d.id + "_";
             float nx = sp.getFloat(pre + "x", d.x);
             float ny = sp.getFloat(pre + "y", d.y);
             float nw = sp.getFloat(pre + "w", d.w);
             float nh = sp.getFloat(pre + "h", d.h);
             bs[i] = d.copy(nx, ny, nw, nh);
         }
-        TouchLayout.StickDef[] defSticks = TouchLayout.defaultSticks();
+        if (gyroToggleIdx >= 0) toggled[gyroToggleIdx] = gyroEnabled;
+        TouchLayout.StickDef[] defSticks = TouchLayout.defaultSticks(layoutPreset);
         for (int i = 0; i < defSticks.length; i++) {
             TouchLayout.StickDef s = defSticks[i];
-            String pre = "layout_stick_" + s.id + "_";
+            String pre = pfx + "stick_" + s.id + "_";
             float nx = sp.getFloat(pre + "x", s.cx);
             float ny = sp.getFloat(pre + "y", s.cy);
             float nr = sp.getFloat(pre + "r", s.r);
@@ -135,14 +150,15 @@ final class TouchView extends View {
     }
 
     private void saveCustomLayout() {
+        String pfx = "layout_" + layoutPreset + "_";
         SharedPreferences.Editor ed = TouchSettings.prefs(getContext()).edit();
         for (TouchLayout.Btn b : bs) {
-            String pre = "layout_btn_" + b.id + "_";
+            String pre = pfx + "btn_" + b.id + "_";
             ed.putFloat(pre + "x", b.x).putFloat(pre + "y", b.y)
                     .putFloat(pre + "w", b.w).putFloat(pre + "h", b.h);
         }
         for (TouchLayout.StickDef s : sticks) {
-            String pre = "layout_stick_" + s.id + "_";
+            String pre = pfx + "stick_" + s.id + "_";
             ed.putFloat(pre + "x", s.cx).putFloat(pre + "y", s.cy)
                     .putFloat(pre + "r", s.r);
         }
@@ -150,18 +166,19 @@ final class TouchView extends View {
     }
 
     private void resetCustomLayout() {
+        String pfx = "layout_" + layoutPreset + "_";
         SharedPreferences.Editor ed = TouchSettings.prefs(getContext()).edit();
-        for (TouchLayout.Btn d : TouchLayout.defaults()) {
-            String pre = "layout_btn_" + d.id + "_";
+        for (TouchLayout.Btn d : TouchLayout.defaults(layoutPreset)) {
+            String pre = pfx + "btn_" + d.id + "_";
             ed.remove(pre + "x").remove(pre + "y").remove(pre + "w").remove(pre + "h");
         }
-        for (TouchLayout.StickDef s : TouchLayout.defaultSticks()) {
-            String pre = "layout_stick_" + s.id + "_";
+        for (TouchLayout.StickDef s : TouchLayout.defaultSticks(layoutPreset)) {
+            String pre = pfx + "stick_" + s.id + "_";
             ed.remove(pre + "x").remove(pre + "y").remove(pre + "r");
         }
         ed.apply();
-        bs = TouchLayout.defaults();
-        sticks = TouchLayout.defaultSticks();
+        bs = TouchLayout.defaults(layoutPreset);
+        sticks = TouchLayout.defaultSticks(layoutPreset);
         editBtnIdx = -1;
         editStickIdx = -1;
         staticCacheDirty = true;
@@ -217,6 +234,11 @@ final class TouchView extends View {
     void setController(boolean c) { controller = c; staticCacheDirty = true; publish(); invalidate(); }
     private boolean showButtons() { return editMode || (!hidden && (!controller || forceShow)); }
     void release() {
+        macroGen++;
+        macroHandler.removeCallbacksAndMessages(null);
+        macroMask = 0;
+        macroRx = 0;
+        macroRy = 0;
         ptrs.clear();
         leftStickPtrId = -1;
         rightStickPtrId = -1;
@@ -517,7 +539,12 @@ final class TouchView extends View {
             }
             if ((bs[i].flags & TouchLayout.THRU_BTN) == 0) break;
         }
-        if (top >= 0) tick();
+        if (top >= 0) {
+            tick();
+            if (bs[top].bit == -1 && bs[top].id != null) {
+                triggerAbilityMacro(bs[top].id);
+            }
+        }
         if (top < 0 || (bs[top].flags & TouchLayout.THRU_CAM) != 0) {
             float W = getWidth(), H = getHeight(), u = W / 100f;
             if (inStick(0, x, y) && leftStickPtrId == -1) {
@@ -605,8 +632,66 @@ final class TouchView extends View {
         out[off + 1] = Math.max(-32767, Math.min(32767, sy));
     }
 
+    private void triggerAbilityMacro(String id) {
+        int rx = 0, ry = 0;
+        boolean wheel = true;
+        switch (id) {
+            case "Ascend":    rx = 0;      ry = 32767;  break; // 12:00
+            case "Camera":    rx = 23170;  ry = 23170;  break; // 1:30
+            case "Ultrahand": rx = 32767;  ry = 0;      break; // 3:00
+            case "Fuse":      rx = 0;      ry = -32767; break; // 6:00
+            case "Autobuild": rx = -23170; ry = -23170; break; // 7:30
+            case "Recall":    rx = -32767; ry = 0;      break; // 9:00
+            case "Surf":      wheel = false;            break;
+            default: return;
+        }
+        final int gen = ++macroGen;
+        macroHandler.removeCallbacksAndMessages(null);
+        if (wheel) {
+            final long L = 1L << 6;
+            final int fx = rx, fy = ry;
+            // Step 1: hold L to open radial ability wheel
+            macroMask = L; macroRx = 0; macroRy = 0; publish();
+            // Step 2: deflect right stick to the target wedge while holding L
+            macroHandler.postDelayed(() -> {
+                if (gen != macroGen) return;
+                macroMask = L; macroRx = fx; macroRy = fy; publish();
+            }, 115L);
+            // Step 3: release L so TotK activates the highlighted ability
+            macroHandler.postDelayed(() -> {
+                if (gen != macroGen) return;
+                macroMask = 0; macroRx = fx; macroRy = fy; publish();
+            }, 240L);
+            // Step 4: center stick cleanly
+            macroHandler.postDelayed(() -> {
+                if (gen != macroGen) return;
+                macroMask = 0; macroRx = 0; macroRy = 0; publish();
+            }, 300L);
+        } else {
+            // Shield Surf: hold ZL + jump (X), then press A mid-jump
+            final long ZL = 1L << 8, X = 1L << 2, A = 1L << 0;
+            macroMask = ZL | X; macroRx = 0; macroRy = 0; publish();
+            macroHandler.postDelayed(() -> {
+                if (gen != macroGen) return;
+                macroMask = ZL; publish();
+            }, 90L);
+            macroHandler.postDelayed(() -> {
+                if (gen != macroGen) return;
+                macroMask = ZL | A; publish();
+            }, 170L);
+            macroHandler.postDelayed(() -> {
+                if (gen != macroGen) return;
+                macroMask = 0; publish();
+            }, 290L);
+        }
+    }
+
     private void publish() {
-        long mask = 0; int[] ax = new int[4];
+        long mask = macroMask; int[] ax = new int[4];
+        if (macroRx != 0 || macroRy != 0) {
+            ax[2] = macroRx;
+            ax[3] = macroRy;
+        }
         if (showButtons() && !editMode) {
             for (int i = 0; i < bs.length; i++) if (bs[i].bit >= 0 && pressed(i)) mask |= 1L << bs[i].bit;
             final long modChordMask = (1L << 8) | (1L << 5); // ZL/LT + R3
@@ -624,7 +709,7 @@ final class TouchView extends View {
                 mapStickAxis(lStickX - lOriginX, lStickY - lOriginY, sticks[0].r * u,
                         0.10f, 1f, 1f, false, false, ax, 0);
             }
-            if (rightStickPtrId != -1) {
+            if (rightStickPtrId != -1 && macroRx == 0 && macroRy == 0) {
                 mapStickAxis(rStickX - rOriginX, rStickY - rOriginY, sticks[1].r * u,
                         rstickDz, stickSensX, stickSensY, invertY, true, ax, 2);
             }

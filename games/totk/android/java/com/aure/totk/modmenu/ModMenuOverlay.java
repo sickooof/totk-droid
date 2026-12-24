@@ -80,6 +80,8 @@ public final class ModMenuOverlay {
 
     // Rupees tab
     private TextView rupeeTitleView;
+    private final TextView[] rupeeBtns = new TextView[4];
+    private int rupeeFocusIdx = 0;
 
     // Items tab
     private ModMenuBridge.Category currentCategory = ModMenuBridge.Category.WEAPONS;
@@ -96,8 +98,12 @@ public final class ModMenuOverlay {
     private TextView detailAddBtn;
 
     // Player tab state
-    private int[] dmgMultValues = {1, 2, 5, 10, 30};
+    private int[] dmgMultValues = {1, 2, 4, 10, 30};
     private final TextView[] dmgButtons = new TextView[5];
+    private ScrollView playerScroll;
+    private final java.util.ArrayList<View> playerRows = new java.util.ArrayList<>();
+    private int playerFocusIdx = 0;
+    private View playerDmgCard;
 
     private final Runnable autoRefreshTask = new Runnable() {
         @Override public void run() {
@@ -126,6 +132,21 @@ public final class ModMenuOverlay {
             }
         }));
         buildPanelUi();
+        if (bridge instanceof NativeModMenuBridge) {
+            final NativeModMenuBridge nb = (NativeModMenuBridge) bridge;
+            for (long ms : new long[]{1500L, 4500L, 9000L}) {
+                main.postDelayed(() -> {
+                    if (!closed) worker.execute(nb::syncNativeState);
+                }, ms);
+            }
+        }
+    }
+
+    private void notifyNativeOpen(boolean isOpen) {
+        try {
+            com.aure.totk.TotkActivity.nativeModMenuOpen(isOpen);
+        } catch (LinkageError ignored) {
+        }
     }
 
     public boolean isOpen() {
@@ -141,6 +162,7 @@ public final class ModMenuOverlay {
     public void dismiss() {
         if (!open) return;
         open = false;
+        notifyNativeOpen(false);
         main.removeCallbacks(autoRefreshTask);
         if (scrimRoot != null) {
             scrimRoot.setVisibility(View.GONE);
@@ -149,8 +171,13 @@ public final class ModMenuOverlay {
 
     public void resume() {
         if (closed) return;
+        if (bridge instanceof NativeModMenuBridge) {
+            final NativeModMenuBridge nb = (NativeModMenuBridge) bridge;
+            worker.execute(nb::syncNativeState);
+        }
         if (open) {
             attachPanelWindow();
+            notifyNativeOpen(true);
             if (scrimRoot != null) scrimRoot.setVisibility(View.VISIBLE);
             main.removeCallbacks(autoRefreshTask);
             main.post(autoRefreshTask);
@@ -158,6 +185,7 @@ public final class ModMenuOverlay {
     }
 
     public void pause() {
+        notifyNativeOpen(false);
         main.removeCallbacks(autoRefreshTask);
         main.removeCallbacks(retryAttachPanelTask);
         detachPanelWindow();
@@ -166,6 +194,7 @@ public final class ModMenuOverlay {
     public void close() {
         closed = true;
         open = false;
+        notifyNativeOpen(false);
         main.removeCallbacksAndMessages(null);
         detachPanelWindow();
         bridge.close();
@@ -175,6 +204,7 @@ public final class ModMenuOverlay {
     private void showPanel() {
         if (closed) return;
         open = true;
+        notifyNativeOpen(true);
         attachPanelWindow();
         if (scrimRoot != null) {
             scrimRoot.setVisibility(View.VISIBLE);
@@ -296,7 +326,7 @@ public final class ModMenuOverlay {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.START | Gravity.CENTER_VERTICAL));
 
-        // Center: 3 icon + text tabs with glowing diamond pip below active tab
+        // Center: 3 properly sized horizontal icon + label tabs with diamond pip below active tab
         LinearLayout tabsRow = new LinearLayout(activity);
         tabsRow.setOrientation(LinearLayout.HORIZONTAL);
         tabsRow.setGravity(Gravity.CENTER);
@@ -308,28 +338,31 @@ public final class ModMenuOverlay {
             LinearLayout holder = new LinearLayout(activity);
             holder.setOrientation(LinearLayout.VERTICAL);
             holder.setGravity(Gravity.CENTER_HORIZONTAL);
-            LinearLayout.LayoutParams hlp = marginLp(px(4), 0, px(4), 0);
+            LinearLayout.LayoutParams hlp = marginLp(px(5), 0, px(5), 0);
 
             LinearLayout btn = new LinearLayout(activity);
-            btn.setOrientation(LinearLayout.VERTICAL);
+            btn.setOrientation(LinearLayout.HORIZONTAL);
             btn.setGravity(Gravity.CENTER);
-            btn.setPadding(px(14), px(4), px(14), px(4));
+            btn.setMinimumWidth(px(88));
+            btn.setPadding(px(14), px(6), px(14), px(6));
             btn.setClickable(true);
             btn.setFocusable(false);
 
             ImageView iv = new ImageView(activity);
             iv.setImageDrawable(new TabIconDrawable(iconKinds[i], COL_TEXT));
-            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(px(15), px(15));
-            ivLp.bottomMargin = px(1);
+            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(px(16), px(16));
+            ivLp.rightMargin = px(6);
 
             TextView tv = new TextView(activity);
             tv.setText(labels[i]);
             tv.setTextColor(COL_TEXT);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             tv.setTypeface(Typeface.DEFAULT_BOLD);
+            tv.setSingleLine(true);
 
             btn.addView(iv, ivLp);
-            btn.addView(tv);
+            btn.addView(tv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             btn.setOnClickListener(v -> {
                 currentTab = t;
                 renderActiveTab();
@@ -342,7 +375,8 @@ public final class ModMenuOverlay {
 
             topTabViews[i] = btn;
             topTabPips[i] = pip;
-            holder.addView(btn);
+            holder.addView(btn, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             holder.addView(pip, pipLp);
             tabsRow.addView(holder, hlp);
         }
@@ -400,8 +434,15 @@ public final class ModMenuOverlay {
         closeBtn.addView(xMark);
         closeBtn.addView(closeTxt);
 
+        TextView padHint = new TextView(activity);
+        padHint.setText("LB/RB Tabs \u00b7 D-Pad Move \u00b7 A Select \u00b7 B Close");
+        padHint.setTextColor(0x99B8C0AE);
+        padHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        padHint.setPadding(0, 0, px(12), 0);
+
         row.addView(statusDot, dotLp);
         row.addView(statusBanner, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(padHint);
         row.addView(closeBtn);
         wrap.addView(row);
         return wrap;
@@ -502,10 +543,24 @@ public final class ModMenuOverlay {
             b.setOnClickListener(v -> runBridgeAction(() -> bridge.addRupees(delta, maxFlag)));
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(px(96), ViewGroup.LayoutParams.WRAP_CONTENT);
             blp.setMargins(px(6), 0, px(6), 0);
+            rupeeBtns[i] = b;
             btnRow.addView(b, blp);
         }
+        styleRupeeFocus();
         root.addView(btnRow);
         return root;
+    }
+
+    private void styleRupeeFocus() {
+        for (int i = 0; i < rupeeBtns.length; i++) {
+            TextView b = rupeeBtns[i];
+            if (b == null) continue;
+            boolean foc = (i == rupeeFocusIdx);
+            b.setBackground(foc
+                    ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.8f, 6, 6, 6, 6)
+                    : roundRect(COL_CARD, COL_BORDER, 1.1f, 6, 6, 6, 6));
+            b.setTextColor(foc ? COL_GOLD : COL_TEXT);
+        }
     }
 
     private void updateRupeeText() {
@@ -797,8 +852,9 @@ public final class ModMenuOverlay {
     // -------------------------------------------------------------------------
 
     private View buildPlayerView() {
-        ScrollView scroll = new ScrollView(activity);
-        scroll.setFillViewport(true);
+        playerRows.clear();
+        playerScroll = new ScrollView(activity);
+        playerScroll.setFillViewport(true);
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(px(4), px(2), px(4), px(8));
@@ -808,65 +864,71 @@ public final class ModMenuOverlay {
 
         body.addView(makeSectionTitle("Locks"));
 
-        body.addView(makeToggleRow(
+        View r0 = makeToggleRow(
                 "Health lock",
-                "Hearts refill to full several times a second. One huge hit can still defeat Link.",
+                "Blocks damage and refills hearts to full in real time.",
                 locks.healthLock,
                 bridge.isHookVerified("health_lock"),
                 checked -> {
                     locks.healthLock = checked;
                     runBridgeAction(() -> bridge.applyLocks(locks));
-                }));
+                });
+        playerRows.add(r0); body.addView(r0);
 
-        body.addView(makeToggleRow(
+        View r1 = makeToggleRow(
                 "No gloom damage",
-                "Gloom no longer breaks hearts. Hearts already lost need the health lock or food.",
+                "Prevents gloom from breaking hearts and clears broken hearts.",
                 locks.noGloomDamage,
                 bridge.isHookVerified("no_gloom"),
                 checked -> {
                     locks.noGloomDamage = checked;
                     runBridgeAction(() -> bridge.applyLocks(locks));
-                }));
+                });
+        playerRows.add(r1); body.addView(r1);
 
-        body.addView(makeToggleRow(
+        View r2 = makeToggleRow(
                 "Infinite stamina",
-                "The stamina wheel refills to full several times a second. (Needs 1.4.3 offset)",
+                "Keeps the stamina wheel full while running, climbing, and gliding.",
                 locks.infiniteStamina,
                 bridge.isHookVerified("stamina_lock"),
                 checked -> {
                     locks.infiniteStamina = checked;
                     runBridgeAction(() -> bridge.applyLocks(locks));
-                }));
+                });
+        playerRows.add(r2); body.addView(r2);
 
-        body.addView(makeToggleRow(
+        View r3 = makeToggleRow(
                 "Infinite Zonai battery",
-                "The Zonai battery refills to full several times a second, once Link has one.",
+                "Keeps Link's Zonai energy cell full during device use.",
                 locks.infiniteZonaiBattery,
                 bridge.isHookVerified("battery_lock"),
                 checked -> {
                     locks.infiniteZonaiBattery = checked;
                     runBridgeAction(() -> bridge.applyLocks(locks));
-                }));
+                });
+        playerRows.add(r3); body.addView(r3);
 
-        body.addView(makeToggleRow(
+        View r4 = makeToggleRow(
                 "Unbreakable weapons",
-                "The weapon, bow and shield durability stays full in pouch. Fused parts and huge blows still check actor.",
+                "Keeps weapons, bows, and shields at full durability in combat and pouch.",
                 locks.unbreakableWeapons,
                 bridge.isHookVerified("unbreakable_weapons"),
                 checked -> {
                     locks.unbreakableWeapons = checked;
                     runBridgeAction(() -> bridge.applyLocks(locks));
-                }));
+                });
+        playerRows.add(r4); body.addView(r4);
 
-        body.addView(makeToggleRow(
+        View r5 = makeToggleRow(
                 "Infinite Zonai device durability",
-                "Keeps spawned wings and Zonai devices from expiring prematurely. (Needs 1.4.3 offset)",
+                "Prevents wings and Zonai devices from blinking or despawning.",
                 locks.infiniteZonaiDurability,
                 bridge.isHookVerified("zonai_device_durability"),
                 checked -> {
                     locks.infiniteZonaiDurability = checked;
                     runBridgeAction(() -> bridge.applyLocks(locks));
-                }));
+                });
+        playerRows.add(r5); body.addView(r5);
 
         LinearLayout tweaksHeader = new LinearLayout(activity);
         tweaksHeader.setOrientation(LinearLayout.HORIZONTAL);
@@ -880,6 +942,7 @@ public final class ModMenuOverlay {
 
         // Damage Multiplier Selector (mutually exclusive)
         LinearLayout dmgCard = new LinearLayout(activity);
+        playerDmgCard = dmgCard;
         dmgCard.setOrientation(LinearLayout.VERTICAL);
         dmgCard.setBackground(roundRect(COL_CARD, COL_BORDER_DIM, 0.8f, 6, 6, 6, 6));
         dmgCard.setPadding(px(12), px(8), px(12), px(10));
@@ -892,7 +955,7 @@ public final class ModMenuOverlay {
         dmgCard.addView(dmgTitle);
 
         TextView dmgSub = new TextView(activity);
-        dmgSub.setText("Scales Link's attack damage (1.4.2 cheats need 1.4.3 verified hook).");
+        dmgSub.setText("Scales Link's attack damage live (use D-Pad Left/Right on controller).");
         dmgSub.setTextColor(COL_MUTED);
         dmgSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         dmgSub.setPadding(0, px(1), 0, px(6));
@@ -900,7 +963,7 @@ public final class ModMenuOverlay {
 
         LinearLayout dmgRow = new LinearLayout(activity);
         dmgRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] dmgLabels = {"1x (Default)", "2x", "5x", "10x", "30x"};
+        String[] dmgLabels = {"1x (Default)", "2x", "4x", "10x", "30x"};
         for (int i = 0; i < dmgMultValues.length; i++) {
             final int mult = dmgMultValues[i];
             TextView pill = new TextView(activity);
@@ -926,37 +989,41 @@ public final class ModMenuOverlay {
         LinearLayout.LayoutParams dmgCardLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dmgCardLp.bottomMargin = px(6);
+        playerRows.add(dmgCard);
         body.addView(dmgCard, dmgCardLp);
 
-        body.addView(makeToggleRow(
-                "2x Swimming Speed",
-                "Doubles Link's swimming speed in water. (Needs 1.4.3 offset)",
+        View r7 = makeToggleRow(
+                "2x Movement / Swim Speed",
+                "Doubles Link's movement and swim speed live.",
                 tweaks.swimSpeed2x,
                 bridge.isHookVerified("swim_speed_2x"),
                 checked -> {
                     tweaks.swimSpeed2x = checked;
                     runBridgeAction(() -> bridge.applyTweaks(tweaks));
-                }));
+                });
+        playerRows.add(r7); body.addView(r7);
 
-        body.addView(makeToggleRow(
+        View r8 = makeToggleRow(
                 "High Jump",
-                "Increases vertical jump height cleanly while keeping fall control. (Needs 1.4.3 offset)",
+                "Increases vertical jump height while keeping normal air control.",
                 tweaks.highJump,
                 bridge.isHookVerified("high_jump"),
                 checked -> {
                     tweaks.highJump = checked;
                     runBridgeAction(() -> bridge.applyTweaks(tweaks));
-                }));
+                });
+        playerRows.add(r8); body.addView(r8);
 
-        body.addView(makeToggleRow(
+        View r9 = makeToggleRow(
                 "Faster Gliding",
-                "Boosts paraglider forward cruise velocity. (Needs 1.4.3 offset)",
+                "Boosts paraglider forward cruise velocity (2x).",
                 tweaks.fastGlide,
                 bridge.isHookVerified("fast_glide"),
                 checked -> {
                     tweaks.fastGlide = checked;
                     runBridgeAction(() -> bridge.applyTweaks(tweaks));
-                }));
+                });
+        playerRows.add(r9); body.addView(r9);
 
         // Read-only Map & Teleport Locations Note
         LinearLayout noteBox = new LinearLayout(activity);
@@ -980,8 +1047,108 @@ public final class ModMenuOverlay {
         nlp.topMargin = px(4);
         body.addView(noteBox, nlp);
 
-        scroll.addView(body);
-        return scroll;
+        stylePlayerFocus();
+        playerScroll.addView(body);
+        return playerScroll;
+    }
+
+    private void stylePlayerFocus() {
+        for (int i = 0; i < playerRows.size(); i++) {
+            View row = playerRows.get(i);
+            boolean foc = (i == playerFocusIdx);
+            if (row == playerDmgCard) {
+                row.setBackground(roundRect(
+                        foc ? COL_CARD_ACTIVE : COL_CARD,
+                        foc ? COL_BORDER_GLOW : COL_BORDER_DIM,
+                        foc ? 1.6f : 0.8f, 6, 6, 6, 6));
+            } else {
+                row.setBackground(roundRect(
+                        foc ? 0x38A7BA68 : 0x28101712,
+                        foc ? COL_BORDER_GLOW : COL_BORDER_DIM,
+                        foc ? 1.5f : 0.6f, 6, 6, 6, 6));
+            }
+        }
+        if (playerScroll != null && playerFocusIdx >= 0 && playerFocusIdx < playerRows.size()) {
+            final View target = playerRows.get(playerFocusIdx);
+            playerScroll.post(() -> {
+                int top = target.getTop();
+                int bot = target.getBottom();
+                int sy = playerScroll.getScrollY();
+                int h = playerScroll.getHeight();
+                if (top < sy) playerScroll.smoothScrollTo(0, Math.max(0, top - px(8)));
+                else if (bot > sy + h) playerScroll.smoothScrollTo(0, bot - h + px(8));
+            });
+        }
+    }
+
+    /** Gamepad navigation dispatched from frontend_android.c while Mod menu is open.
+     *  1=UP 2=DOWN 3=LEFT 4=RIGHT 5=A 6=B/START 7=LB 8=RB 9=ZL 10=ZR 11=X */
+    public void onControllerAction(int action) {
+        if (!open || closed) return;
+        if (action == 6) {
+            dismiss();
+            return;
+        }
+        if (action == 7 || action == 8) {
+            int n = TopTab.values().length;
+            int idx = (currentTab.ordinal() + (action == 8 ? 1 : n - 1)) % n;
+            currentTab = TopTab.values()[idx];
+            renderActiveTab();
+            return;
+        }
+        if (currentTab == TopTab.RUPEES) {
+            if (action == 3) { rupeeFocusIdx = Math.max(0, rupeeFocusIdx - 1); styleRupeeFocus(); }
+            else if (action == 4) { rupeeFocusIdx = Math.min(rupeeBtns.length - 1, rupeeFocusIdx + 1); styleRupeeFocus(); }
+            else if (action == 5 && rupeeBtns[rupeeFocusIdx] != null) rupeeBtns[rupeeFocusIdx].performClick();
+        } else if (currentTab == TopTab.ITEMS) {
+            ModMenuBridge.Category[] cats = ModMenuBridge.Category.values();
+            if (action == 9 || action == 10) {
+                int ci = (currentCategory.ordinal() + (action == 10 ? 1 : cats.length - 1)) % cats.length;
+                currentCategory = cats[ci];
+                selectedItem = null;
+                styleItemsSubTabs();
+                renderItemsGrid();
+                renderItemDetail();
+            } else if (action == 11) {
+                onlyOwned = !onlyOwned;
+                styleItemsSubTabs();
+                renderItemsGrid();
+                renderItemDetail();
+            } else if (action == 5) {
+                if (detailAddBtn != null) detailAddBtn.performClick();
+            } else if (action >= 1 && action <= 4) {
+                List<ModMenuBridge.ItemEntry> list = bridge.itemsFor(currentCategory, onlyOwned, lastSnapshot);
+                if (list.isEmpty()) return;
+                int cur = 0;
+                if (selectedItem != null) {
+                    for (int i = 0; i < list.size(); i++) {
+                        if (list.get(i).actorId.equals(selectedItem.actorId)) { cur = i; break; }
+                    }
+                }
+                if (action == 3) cur = Math.max(0, cur - 1);
+                else if (action == 4) cur = Math.min(list.size() - 1, cur + 1);
+                else if (action == 1) cur = Math.max(0, cur - 5);
+                else if (action == 2) cur = Math.min(list.size() - 1, cur + 5);
+                selectedItem = list.get(cur);
+                renderItemsGrid();
+                renderItemDetail();
+            }
+        } else {
+            if (playerRows.isEmpty()) return;
+            if (action == 1) { playerFocusIdx = Math.max(0, playerFocusIdx - 1); stylePlayerFocus(); }
+            else if (action == 2) { playerFocusIdx = Math.min(playerRows.size() - 1, playerFocusIdx + 1); stylePlayerFocus(); }
+            else if (playerRows.get(playerFocusIdx) == playerDmgCard) {
+                if (action == 3 || action == 4) {
+                    int cur = 0;
+                    int dm = bridge.currentTweaks().damageMultiplier;
+                    for (int i = 0; i < dmgMultValues.length; i++) if (dmgMultValues[i] == dm) cur = i;
+                    int nxt = action == 4 ? Math.min(dmgMultValues.length - 1, cur + 1) : Math.max(0, cur - 1);
+                    if (dmgButtons[nxt] != null) dmgButtons[nxt].performClick();
+                }
+            } else if (action == 5) {
+                playerRows.get(playerFocusIdx).performClick();
+            }
+        }
     }
 
     private void styleDmgPills(int activeMult) {

@@ -258,6 +258,24 @@ final class TouchSettings {
             col.addView(bar);
         }
 
+        String curPreset = sp.getString("layoutPreset", TouchLayout.PRESET_XBOX);
+        android.widget.TextView presetBtn = new android.widget.TextView(a);
+        presetBtn.setText("Button Layout: "
+                + (TouchLayout.PRESET_MOBILE.equals(curPreset) ? "Mobile Action (Genshin / WuWa)" : "Xbox Style")
+                + "   (tap to switch)");
+        presetBtn.setPadding(pad / 2, pad, pad / 2, pad);
+        presetBtn.setBackgroundColor(0x22FFFFFF);
+        presetBtn.setOnClickListener(v -> {
+            String cur = sp.getString("layoutPreset", TouchLayout.PRESET_XBOX);
+            String next = TouchLayout.PRESET_MOBILE.equals(cur) ? TouchLayout.PRESET_XBOX : TouchLayout.PRESET_MOBILE;
+            sp.edit().putString("layoutPreset", next).apply();
+            presetBtn.setText("Button Layout: "
+                    + (TouchLayout.PRESET_MOBILE.equals(next) ? "Mobile Action (Genshin / WuWa)" : "Xbox Style")
+                    + "   (tap to switch)");
+            changed.run();
+        });
+        col.addView(presetBtn, 0);
+
         col.addView(check(a, sp, "invertY", false, "Invert vertical aim", changed));
         col.addView(check(a, sp, "showRStick", true, "Show Right Virtual Joystick", changed));
         col.addView(check(a, sp, "swipeLook", true, "Empty-space swipe-to-look (coexists with R-Stick)", changed));
@@ -278,6 +296,7 @@ final class TouchSettings {
                     e.remove("showRStick");
                     e.remove("swipeLook");
                     e.remove("gyroEnabled");
+                    e.remove("layoutPreset");
                     e.apply();
                     changed.run();
                 });

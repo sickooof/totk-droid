@@ -8,6 +8,10 @@
 #include "world_survey.h"
 #include "mod_builtin.h"
 #include "mod_runtime.h"
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+#define MOD_CHEATS_DEFINE_GLOBALS 1
+#include "mod_cheats_v143.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1144,6 +1148,7 @@ void runtime_game_patches(Module *m) {
     patch_fps60_hardening(m);
     #if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
     patch_thermal_step(m);
+    mod_cheats_v143_install(m);
     #endif
 }
 

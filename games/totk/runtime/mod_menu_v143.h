@@ -7,6 +7,7 @@
 #include "android_pause.h"
 #include "companion.h"
 #include "host_os.h"
+#include "mod_cheats_v143.h"
 #include "runtime.h"
 #include <errno.h>
 #include <jni.h>
@@ -16,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <time.h>
 
 static void mod_menu_set_pending(int on);
@@ -396,13 +398,46 @@ static int mm_exec_add_item(uintptr_t main_base, const char *cat_key, const char
                     mm_wr(stock_data + (uint64_t)(base + i) * 4u, &qty, 4);
                 }
             } else {
-                char life_flag[96];
-                uint64_t life_data = 0;
-                uint32_t life_cnt = 0;
+                char life_flag[96], eff_t_flag[96], eff_v_flag[96], comb_n_flag[96], comb_l_flag[96];
+                uint64_t arr_d = 0;
+                uint32_t arr_c = 0;
+                int32_t life = spec->default_life;
+                if (!strcmp(actor, "Weapon_Shield_030")) life = 800; /* Hylian Shield */
+                else if (!strcmp(actor, "Weapon_Sword_070")) life = 40; /* Master Sword */
+                else if (!strcmp(actor, "Weapon_Bow_032")) life = 45; /* Savage Lynel Bow */
+                else if (!strcmp(actor, "Weapon_Bow_028")) life = 60; /* Great Eagle Bow */
+                else if (!strcmp(actor, "Weapon_Sword_052")) life = 60; /* Scimitar of the Seven */
+                else if (!strcmp(actor, "Weapon_Lsword_054")) life = 40; /* Boulder Breaker */
+                else if (!strcmp(actor, "Weapon_Spear_050")) life = 70; /* Lightscale Trident */
+                else if (!strcmp(actor, "Weapon_Shield_037")) life = 60; /* Daybreaker */
                 snprintf(life_flag, sizeof life_flag, "Pouch.%s.Content.Life", spec->pouch_cat);
-                if (mm_gd_intarr(g, life_flag, &life_data, &life_cnt) && life_cnt >= 2u * spec->slots) {
-                    int32_t life = spec->default_life;
-                    mm_wr(life_data + (uint64_t)(base + i) * 4u, &life, 4);
+                if (mm_gd_intarr(g, life_flag, &arr_d, &arr_c) && arr_c >= 2u * spec->slots) {
+                    mm_wr(arr_d + (uint64_t)(base + i) * 4u, &life, 4);
+                }
+                snprintf(eff_t_flag, sizeof eff_t_flag, "Pouch.%s.Content.Effect.Type", spec->pouch_cat);
+                if (mm_gd_intarr(g, eff_t_flag, &arr_d, &arr_c) && arr_c >= 2u * spec->slots) {
+                    uint32_t none_hash = companion_hash("None");
+                    mm_wr(arr_d + (uint64_t)(base + i) * 4u, &none_hash, 4);
+                }
+                snprintf(eff_v_flag, sizeof eff_v_flag, "Pouch.%s.Content.Effect.Value", spec->pouch_cat);
+                if (mm_gd_intarr(g, eff_v_flag, &arr_d, &arr_c) && arr_c >= 2u * spec->slots) {
+                    int32_t zero = 0;
+                    mm_wr(arr_d + (uint64_t)(base + i) * 4u, &zero, 4);
+                }
+                snprintf(comb_n_flag, sizeof comb_n_flag, "Pouch.%s.Content.Combined.Name", spec->pouch_cat);
+                if (mm_gd_strarr(g, comb_n_flag, &arr_d, &arr_c) && arr_c >= 2u * spec->slots) {
+                    char empty[64], cb_cur[64];
+                    uint64_t cb_buf = 0;
+                    int32_t cb_cap = 0;
+                    if (mm_read_strarr_slot(arr_d, base + i, cb_cur, &cb_buf, &cb_cap) && cb_cap > 0) {
+                        memset(empty, 0, sizeof empty);
+                        mm_wr(cb_buf, empty, 1);
+                    }
+                }
+                snprintf(comb_l_flag, sizeof comb_l_flag, "Pouch.%s.Content.Combined.Life", spec->pouch_cat);
+                if (mm_gd_intarr(g, comb_l_flag, &arr_d, &arr_c) && arr_c >= 2u * spec->slots) {
+                    int32_t zero = 0;
+                    mm_wr(arr_d + (uint64_t)(base + i) * 4u, &zero, 4);
                 }
             }
             snprintf(msg, msg_sz, "Added to pouch (slot %u)", (unsigned)(i + 1u));
@@ -644,6 +679,25 @@ static jstring JNICALL mod_menu_native_add_item(JNIEnv *env, jclass cls, jstring
     return (*env)->NewStringUTF(env, json);
 }
 
+static int mm_set_glider_speed(int enable) {
+    uintptr_t main_base = (uintptr_t)runtime_module_base("main");
+    if (!main_base) return 0;
+    const uint64_t off = 0x02D01D70u;
+    const uint32_t orig_val = 0x3D088889u;  /* ~1/30 default */
+    const uint32_t fast_val = 0x3F28F5C3u;  /* ~2.0x glider speed */
+    uint32_t cur = 0;
+    if (!mm_rd(main_base + off, &cur, 4)) return 0;
+    if (cur != orig_val && cur != fast_val) return 0;
+    uint32_t want = enable ? fast_val : orig_val;
+    if (cur == want) return 1;
+    uintptr_t addr = main_base + off;
+    uintptr_t page = addr & ~(uintptr_t)0xfffu;
+    if (mprotect((void *)page, 0x1000u, PROT_READ | PROT_WRITE) != 0) return 0;
+    memcpy((void *)addr, &want, 4);
+    mprotect((void *)page, 0x1000u, PROT_READ);
+    return 1;
+}
+
 static jstring JNICALL mod_menu_native_set_locks(
         JNIEnv *env, jclass cls,
         jboolean health, jboolean no_gloom, jboolean stamina,
@@ -656,9 +710,20 @@ static jstring JNICALL mod_menu_native_set_locks(
     g_mod.lock_battery = battery ? 1 : 0;
     g_mod.lock_unbreakable_weapons = unbreakable_weapons ? 1 : 0;
     g_mod.lock_zonai_durability = zonai_durability ? 1 : 0;
+    mc_set_flag(MC_FLAG_HEALTH, (uint32_t)g_mod.lock_health);
+    mc_set_flag(MC_FLAG_NO_GLOOM, (uint32_t)g_mod.lock_no_gloom);
+    mc_set_flag(MC_FLAG_STAMINA, (uint32_t)g_mod.lock_stamina);
+    mc_set_flag(MC_FLAG_BATTERY, (uint32_t)g_mod.lock_battery);
+    mc_set_flag(MC_FLAG_UNBREAKABLE, (uint32_t)g_mod.lock_unbreakable_weapons);
+    mc_set_flag(MC_FLAG_ZONAI_DUR, (uint32_t)g_mod.lock_zonai_durability);
     mm_update_pending_flag_locked();
     pthread_mutex_unlock(&g_mod_mu);
-    return (*env)->NewStringUTF(env, "{\"ok\":true}");
+    uint32_t mask = atomic_load_explicit(&g_mc_installed_mask, memory_order_acquire);
+    char json[192];
+    snprintf(json, sizeof json,
+             "{\"ok\":true,\"stubbed\":false,\"installedMask\":%u,\"message\":\"Locks applied live\"}",
+             (unsigned)mask);
+    return (*env)->NewStringUTF(env, json);
 }
 
 static jstring JNICALL mod_menu_native_set_tweaks(
@@ -666,12 +731,21 @@ static jstring JNICALL mod_menu_native_set_tweaks(
         jint damage_mult, jboolean swim2x, jboolean high_jump, jboolean fast_glide) {
     (void)cls;
     int dm = damage_mult;
-    if (dm != 1 && dm != 2 && dm != 5 && dm != 10 && dm != 30) dm = 1;
+    if (dm == 5) dm = 4; /* match MyNXCheats 1.4.3 exact 4x immediate (0x1E221008) */
+    if (dm != 1 && dm != 2 && dm != 4 && dm != 10 && dm != 30) dm = 1;
     pthread_mutex_lock(&g_mod_mu);
     g_mod.damage_mult = dm;
     g_mod.tweak_swim2x = swim2x ? 1 : 0;
     g_mod.tweak_high_jump = high_jump ? 1 : 0;
     g_mod.tweak_fast_glide = fast_glide ? 1 : 0;
+    mc_set_flag(MC_FLAG_DMG_MULT, dm == 1 ? 0u : (uint32_t)dm);
+    mc_set_flag(MC_FLAG_SPEED2X, (uint32_t)g_mod.tweak_swim2x);
+    mc_set_flag(MC_FLAG_HIGH_JUMP, (uint32_t)g_mod.tweak_high_jump);
     pthread_mutex_unlock(&g_mod_mu);
-    return (*env)->NewStringUTF(env, "{\"ok\":true,\"stubbed\":true}");
+    int glide_ok = mm_set_glider_speed(fast_glide ? 1 : 0);
+    char json[192];
+    snprintf(json, sizeof json,
+             "{\"ok\":true,\"stubbed\":false,\"glideOk\":%s,\"message\":\"Tweaks applied live\"}",
+             glide_ok ? "true" : "false");
+    return (*env)->NewStringUTF(env, json);
 }

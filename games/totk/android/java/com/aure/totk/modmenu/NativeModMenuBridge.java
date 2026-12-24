@@ -25,6 +25,7 @@ public final class NativeModMenuBridge implements ModMenuBridge {
     private static final int MAX_RUPEES = 999_999;
 
     private final Context context;
+    private final android.content.SharedPreferences prefs;
     private final Map<Category, List<ItemEntry>> catalog = new EnumMap<>(Category.class);
     private final Map<String, Boolean> verifiedHooks = new HashMap<>();
     private final LocksState locks = new LocksState();
@@ -35,15 +36,65 @@ public final class NativeModMenuBridge implements ModMenuBridge {
 
     public NativeModMenuBridge(Context context, Runnable onIconLoaded) {
         this.context = context.getApplicationContext();
+        this.prefs = this.context.getSharedPreferences("modmenu_prefs", Context.MODE_PRIVATE);
         for (Category c : Category.values()) {
             catalog.put(c, new ArrayList<>());
         }
         loadOffsets();
         loadCatalog();
+        loadSavedState();
+        syncNativeState();
         if (AssetStore.available(this.context)) {
             assetStore = new AssetStore(this.context, () -> {
                 if (onIconLoaded != null) onIconLoaded.run();
             });
+        }
+    }
+
+    private void loadSavedState() {
+        locks.healthLock = prefs.getBoolean("lock_health", false);
+        locks.noGloomDamage = prefs.getBoolean("lock_no_gloom", false);
+        locks.infiniteStamina = prefs.getBoolean("lock_stamina", false);
+        locks.infiniteZonaiBattery = prefs.getBoolean("lock_battery", false);
+        locks.unbreakableWeapons = prefs.getBoolean("lock_unbreakable", false);
+        locks.infiniteZonaiDurability = prefs.getBoolean("lock_zonai_dur", false);
+        tweaks.damageMultiplier = prefs.getInt("tweak_dmg", 1);
+        tweaks.swimSpeed2x = prefs.getBoolean("tweak_swim2x", false);
+        tweaks.highJump = prefs.getBoolean("tweak_high_jump", false);
+        tweaks.fastGlide = prefs.getBoolean("tweak_fast_glide", false);
+    }
+
+    private void saveState() {
+        prefs.edit()
+                .putBoolean("lock_health", locks.healthLock)
+                .putBoolean("lock_no_gloom", locks.noGloomDamage)
+                .putBoolean("lock_stamina", locks.infiniteStamina)
+                .putBoolean("lock_battery", locks.infiniteZonaiBattery)
+                .putBoolean("lock_unbreakable", locks.unbreakableWeapons)
+                .putBoolean("lock_zonai_dur", locks.infiniteZonaiDurability)
+                .putInt("tweak_dmg", tweaks.damageMultiplier)
+                .putBoolean("tweak_swim2x", tweaks.swimSpeed2x)
+                .putBoolean("tweak_high_jump", tweaks.highJump)
+                .putBoolean("tweak_fast_glide", tweaks.fastGlide)
+                .apply();
+    }
+
+    public void syncNativeState() {
+        if (!ModMenuNative.isLoaded()) return;
+        try {
+            ModMenuNative.nativeSetLocks(
+                    locks.healthLock,
+                    locks.noGloomDamage,
+                    locks.infiniteStamina,
+                    locks.infiniteZonaiBattery,
+                    locks.unbreakableWeapons,
+                    locks.infiniteZonaiDurability);
+            ModMenuNative.nativeSetTweaks(
+                    tweaks.damageMultiplier,
+                    tweaks.swimSpeed2x,
+                    tweaks.highJump,
+                    tweaks.fastGlide);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -315,27 +366,23 @@ public final class NativeModMenuBridge implements ModMenuBridge {
         locks.infiniteZonaiBattery = next.infiniteZonaiBattery;
         locks.unbreakableWeapons = next.unbreakableWeapons;
         locks.infiniteZonaiDurability = next.infiniteZonaiDurability;
+        saveState();
         if (!ModMenuNative.isLoaded()) {
             return new ActionResult(false, true, "Saved toggle state (runtime offline)");
         }
         try {
-            ModMenuNative.nativeSetLocks(
+            String raw = ModMenuNative.nativeSetLocks(
                     locks.healthLock,
                     locks.noGloomDamage,
                     locks.infiniteStamina,
                     locks.infiniteZonaiBattery,
                     locks.unbreakableWeapons,
                     locks.infiniteZonaiDurability);
-            boolean unverifiedSelected =
-                    (locks.healthLock && !isHookVerified("health_lock"))
-                            || (locks.noGloomDamage && !isHookVerified("no_gloom"))
-                            || (locks.infiniteStamina && !isHookVerified("stamina_lock"))
-                            || (locks.unbreakableWeapons && !isHookVerified("unbreakable_weapons"))
-                            || (locks.infiniteZonaiDurability && !isHookVerified("zonai_device_durability"));
-            if (unverifiedSelected) {
-                return new ActionResult(true, true, "Lock active; unverified 1.4.3 offsets remain stubbed");
-            }
-            return new ActionResult(true, false, "Locks updated");
+            JSONObject obj = new JSONObject(raw == null ? "{}" : raw);
+            boolean ok = obj.optBoolean("ok", true);
+            boolean stubbed = obj.optBoolean("stubbed", false);
+            String msg = obj.optString("message", "Locks saved & applied live");
+            return new ActionResult(ok, stubbed, msg);
         } catch (Throwable t) {
             return new ActionResult(false, true, "Lock hook unavailable");
         }
@@ -347,16 +394,21 @@ public final class NativeModMenuBridge implements ModMenuBridge {
         tweaks.swimSpeed2x = next.swimSpeed2x;
         tweaks.highJump = next.highJump;
         tweaks.fastGlide = next.fastGlide;
+        saveState();
         if (!ModMenuNative.isLoaded()) {
             return new ActionResult(false, true, "Saved tweak state (runtime offline)");
         }
         try {
-            ModMenuNative.nativeSetTweaks(
+            String raw = ModMenuNative.nativeSetTweaks(
                     tweaks.damageMultiplier,
                     tweaks.swimSpeed2x,
                     tweaks.highJump,
                     tweaks.fastGlide);
-            return new ActionResult(true, true, "Tweak state saved; 1.4.3 offsets stubbed in offsets.json");
+            JSONObject obj = new JSONObject(raw == null ? "{}" : raw);
+            boolean ok = obj.optBoolean("ok", true);
+            boolean stubbed = obj.optBoolean("stubbed", false);
+            String msg = obj.optString("message", "Tweaks saved & applied live");
+            return new ActionResult(ok, stubbed, msg);
         } catch (Throwable t) {
             return new ActionResult(false, true, "Tweak hook unavailable");
         }
