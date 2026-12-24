@@ -112,12 +112,12 @@ static inline uint64_t mc_emit_swap1(Module *m, uint64_t site, uint32_t orig, ui
         mc_cbz_w(16, pc + 12, orig_lbl),             /* 3: cbz w16, .orig */
         0xA8C147F0u,                                 /* 4: ldp x16, x17, [sp], #16 */
         cheat,                                       /* 5: cheat replacement insn */
-        mc_b(pc + 20, b + site + 4),                 /* 6: b site+4 */
+        mc_b(pc + 24, b + site + 4),                 /* 6: b site+4 */
         0xA8C147F0u,                                 /* 7: .orig: ldp x16, x17, [sp], #16 */
         orig,                                        /* 8: original insn */
         mc_b(pc + 36, b + site + 4),                 /* 9: b site+4 */
     };
-    if (!mc_b_fits(pc + 36, b + site + 4)) return 0;
+    if (!mc_b_fits(pc + 24, b + site + 4) || !mc_b_fits(pc + 36, b + site + 4)) return 0;
     memcpy(m->base + stub, code, sizeof code);
     uint32_t jmp = mc_b(b + site, pc);
     memcpy(m->base + site, &jmp, 4);

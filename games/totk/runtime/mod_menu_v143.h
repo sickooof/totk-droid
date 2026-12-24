@@ -27,6 +27,7 @@ enum {
     MM_POUCH_SLOT = 0x3a81678u,
     MM_POUCH_PART = 0x188u,
     MM_PLAYER_SLOT = 0x3add238u,
+    MM_PLAYER_GOT = 0x395dc70u,
     MM_MAIN_TEXT = 0x2bb9c00u,
     MM_BATTERY_COMPONENT = 0x1fu,
     MM_BATTERY_OWNED = 0x613f16du,
@@ -133,6 +134,11 @@ static int mm_guard_battery_v143(uintptr_t main_base) {
     int cached = atomic_load_explicit(&g_bat_guard_state, memory_order_acquire);
     if (cached >= 0) return cached;
     if (!main_base) return 0;
+    uint64_t player_got = 0;
+    if (!mm_rd(main_base + MM_PLAYER_GOT, &player_got, 8) || player_got != (uint64_t)main_base + MM_PLAYER_SLOT) {
+        atomic_store_explicit(&g_bat_guard_state, 0, memory_order_release);
+        return 0;
+    }
     static const struct {
         uint32_t off;
         const char *sha64;
@@ -460,8 +466,8 @@ static void mm_tick_battery_refill(uintptr_t main_base) {
     uint64_t comp = fn_comp(player, MM_BATTERY_COMPONENT);
     if (!comp) return;
     uint64_t vtbl = 0, query = 0;
-    if (!mm_rd(comp, &vtbl, 8) || !vtbl || !mm_rd(vtbl + 0x18u, &query, 8)) return;
-    if (query < main_base || query >= main_base + MM_MAIN_TEXT) return;
+    if (!mm_rd(comp, &vtbl, 8) || !vtbl || !mm_rd(vtbl, &query, 8)) return;
+    if (!query || query < main_base || query >= main_base + MM_MAIN_TEXT) return;
     uint64_t battery = ((uint64_t (*)(uint64_t, uint64_t))(uintptr_t)query)(comp, fn_btype());
     if (!battery) return;
     uint64_t (*fn_refill)(uint64_t, uint64_t) = (uint64_t (*)(uint64_t, uint64_t))(uintptr_t)(main_base + MM_F_REFILL);
@@ -542,6 +548,45 @@ static void mm_update_pending_flag_locked(void) {
     mod_menu_set_pending(any);
 }
 
+static struct {
+    int settled;
+    uint64_t last_ms;
+    uint64_t settle_ms;
+    uint64_t settle_frame;
+    uint64_t actor;
+    unsigned part;
+} g_mod_world;
+
+static int mm_world_settled(uintptr_t main_base, uint64_t frame, int *pause_menu_out) {
+    CompanionView v;
+    memset(&v, 0, sizeof v);
+    int ready = companion_view(main_base, host_safe_read, -1, 0, &v) &&
+                v.status && strcmp(v.status, "ready") == 0 &&
+                v.receiver != -1 && !v.loading && !v.event &&
+                ((v.player_flags & 1u) != 0u);
+    uint64_t now = runtime_now_ns() / 1000000u;
+    if (!ready || !g_mod_world.settled ||
+        v.actor != g_mod_world.actor || v.part != g_mod_world.part ||
+        (g_mod_world.last_ms && now - g_mod_world.last_ms > 1000u)) {
+        if (v.actor != g_mod_world.actor || v.part != g_mod_world.part) {
+            memset(g_dur_weapons, 0, sizeof g_dur_weapons);
+            memset(g_dur_combined, 0, sizeof g_dur_combined);
+            memset(g_dur_bows, 0, sizeof g_dur_bows);
+            memset(g_dur_shields, 0, sizeof g_dur_shields);
+        }
+        g_mod_world.settled = ready;
+        g_mod_world.settle_ms = now;
+        g_mod_world.settle_frame = frame;
+        g_mod_world.actor = v.actor;
+        g_mod_world.part = v.part;
+    }
+    g_mod_world.last_ms = now;
+    if (pause_menu_out) *pause_menu_out = ready ? v.pause_menu : 1;
+    if (!ready) return 0;
+    if (now - g_mod_world.settle_ms < 1000u || frame - g_mod_world.settle_frame < 20u) return 0;
+    return 1;
+}
+
 static void mod_menu_tick(uintptr_t main_base, uint64_t frame) {
     if (!main_base || runtime_android_game_paused() || runtime_fs_save_busy()) return;
 
@@ -576,8 +621,16 @@ static void mod_menu_tick(uintptr_t main_base, uint64_t frame) {
     mm_update_pending_flag_locked();
     pthread_mutex_unlock(&g_mod_mu);
 
+    if (!bat && !hp && !gloom && !dur) return;
     if ((frame % 3u) != 0u) return;
-    if (bat) mm_tick_battery_refill(main_base);
+
+    int pause_menu = 1;
+    if (!mm_world_settled(main_base, frame, &pause_menu)) return;
+
+    if (bat && !pause_menu) {
+        unsigned bat_period = mc_flag_supported(MC_FLAG_BATTERY) ? 30u : 3u;
+        if ((frame % bat_period) == 0u) mm_tick_battery_refill(main_base);
+    }
     if (hp || gloom) mm_tick_life_and_gloom(main_base, hp, gloom);
     if (dur) mm_tick_unbreakable(main_base);
 }
