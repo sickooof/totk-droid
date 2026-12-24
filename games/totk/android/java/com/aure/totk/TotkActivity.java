@@ -202,13 +202,6 @@ public final class TotkActivity extends NativeActivity {
     @Override protected void onCreate(Bundle state) {
         ExitNotice.attach(this);
         super.onCreate(state);
-        try {
-            android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
-            if (pm != null && pm.isSustainedPerformanceModeSupported()) {
-                getWindow().setSustainedPerformanceMode(true);
-            }
-        } catch (RuntimeException ignored) {
-        }
         touch = new com.aure.totk.touch.TouchOverlay(this);
         modMenu = new com.aure.totk.modmenu.ModMenuOverlay(this);
         touch.setModHook(this::toggleModMenu);

@@ -182,9 +182,10 @@ final class TouchSettings {
         new P("headroom", "Aim headroom (x)", 1f, 4f, 1f, 0.25f),
         new P("btnOp", "Button opacity (%)", 10f, 100f, 50f, 5f),
         new P("txtOp", "Text and icon opacity (%)", 10f, 100f, 100f, 5f),
-        new P("stickSensX", "Virtual right-stick sensitivity X", 0.2f, 4f, 1f, 0.05f),
-        new P("stickSensY", "Virtual right-stick sensitivity Y", 0.2f, 4f, 1f, 0.05f),
-        new P("rstickDz", "Right joystick deadzone", 0.02f, 0.30f, 0.08f, 0.01f),
+        new P("stickSensX", "Virtual right-stick sensitivity X", 0.2f, 4f, 0.85f, 0.05f),
+        new P("stickSensY", "Virtual right-stick sensitivity Y", 0.2f, 4f, 0.75f, 0.05f),
+        new P("rstickDz", "Right joystick deadzone", 0.01f, 0.30f, 0.05f, 0.01f),
+        new P("stickCurve", "Right stick precision curve", 1.0f, 3.0f, 1.80f, 0.05f),
         new P("gyroSens", "Gyro sensitivity", 0.2f, 3.0f, 1.0f, 0.05f),
         new P("gyroDz", "Gyro deadzone (deg/s)", 0f, 10f, 0.6f, 0.2f),
     };

@@ -56,7 +56,7 @@ final class TouchView extends View {
     final TouchAim aim = new TouchAim();
     Runnable displayHook, aimHook, modHook;
     private final float[] aimOut = new float[2];
-    private float stickSensX = 1f, stickSensY = 1f, rstickDz = 0.08f;
+    private float stickSensX = 0.85f, stickSensY = 0.75f, rstickDz = 0.05f, stickCurve = 1.80f;
     private float gyroSens = 1f, gyroDz = 0.6f;
     private int gyroToggleIdx = -1;
 
@@ -189,9 +189,10 @@ final class TouchView extends View {
         showRStick = sp.getBoolean("showRStick", true);
         swipeLook = sp.getBoolean("swipeLook", true);
         gyroEnabled = sp.getBoolean("gyroEnabled", true);
-        stickSensX = sp.getFloat("stickSensX", 1f);
-        stickSensY = sp.getFloat("stickSensY", 1f);
-        rstickDz = Math.max(0.01f, Math.min(0.45f, sp.getFloat("rstickDz", 0.08f)));
+        stickSensX = sp.getFloat("stickSensX", 0.85f);
+        stickSensY = sp.getFloat("stickSensY", 0.75f);
+        rstickDz = Math.max(0.01f, Math.min(0.45f, sp.getFloat("rstickDz", 0.05f)));
+        stickCurve = Math.max(1.0f, Math.min(3.0f, sp.getFloat("stickCurve", 1.80f)));
         gyroSens = Math.max(0.1f, Math.min(5.0f, sp.getFloat("gyroSens", 1f)));
         gyroDz = Math.max(0f, Math.min(15f, sp.getFloat("gyroDz", 0.6f)));
         btnA = sp.getFloat("btnOp", 50f) / 100f;
@@ -526,8 +527,8 @@ final class TouchView extends View {
                 lStickX = x; lStickY = y;
             } else if (showRStick && inStick(1, x, y) && rightStickPtrId == -1) {
                 rightStickPtrId = id;
-                rOriginX = sticks[1].cx * u;
-                rOriginY = sticks[1].cy * H / 100f;
+                rOriginX = x;
+                rOriginY = y;
                 rStickX = x; rStickY = y;
             } else if (top < 0 && x < W * 0.5f && leftStickPtrId == -1) {
                 leftStickPtrId = id;
@@ -595,7 +596,7 @@ final class TouchView extends View {
             return;
         }
         float v = (m - dz) / Math.max(0.05f, 1f - dz);
-        if (curve) v = (float) Math.pow(v, 1.15);
+        if (curve) v = (float) Math.pow(v, stickCurve);
         float ux = dx / len, uy = -dy / len; // Android +y down; Switch +y up
         if (flipY) uy = -uy;
         int sx = Math.round(ux * v * 32767f * sxScale);

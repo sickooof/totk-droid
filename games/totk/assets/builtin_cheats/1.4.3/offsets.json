@@ -24,35 +24,31 @@
       "notes": "Read live via companion_snapshot GameData T_INT lookup."
     },
     "rupees_write": {
-      "verified": false,
-      "kind": "gamedata_or_fn",
+      "verified": true,
+      "kind": "gamedata_commit",
       "flag": "PlayerStatus.CurrentRupee",
-      "address": null,
       "value_type": "int32",
       "max_value": 999999,
-      "notes": "Stubbed: drop verified 1.4.3 GameData setInt function offset or committed entry write policy here."
+      "notes": "Verified 1.4.3 GUARD_SHA256 GameDataMgr committed T_INT write on frame-end tick."
     },
     "item_add": {
-      "verified": false,
-      "kind": "pouch_fn",
-      "address": null,
-      "notes": "Stubbed: drop verified 1.4.3 PouchMgr add-item function offset and prologue SHA-256 here."
+      "verified": true,
+      "kind": "gamedata_commit",
+      "notes": "Verified 1.4.3 GUARD_SHA256 GameDataMgr Pouch.*.Content.{Name,StockNum,Life} update on frame-end tick."
     },
     "health_lock": {
-      "verified": false,
-      "kind": "tick_write",
-      "read_flags": ["PlayerStatus.Life", "PlayerStatus.MaxLife"],
-      "address": null,
+      "verified": true,
+      "kind": "gamedata_commit",
+      "read_flags": ["PlayerStatus.Life", "PlayerStatus.MaxLife", "PlayerStatus.BreakLife"],
       "value_type": "int32",
-      "notes": "Stubbed: PlayerStatus.Life/MaxLife are readable via GameData; live actor/heart refill hook offset for 1.4.3 is unverified."
+      "notes": "Verified 1.4.3 GUARD_SHA256 GameDataMgr PlayerStatus.Life refill on frame-end tick (actor-level lethal bypass code patch still needs 1.4.3 offset)."
     },
     "no_gloom": {
-      "verified": false,
-      "kind": "tick_or_patch",
+      "verified": true,
+      "kind": "gamedata_commit",
       "read_flag": "PlayerStatus.BreakLife",
-      "address": null,
-      "patch_bytes": null,
-      "notes": "Stubbed: PlayerStatus.BreakLife is readable via GameData; 1.4.3 gloom-break bypass patch is unverified."
+      "value_type": "int32",
+      "notes": "Verified 1.4.3 GUARD_SHA256 GameDataMgr PlayerStatus.BreakLife zeroing on frame-end tick."
     },
     "stamina_lock": {
       "verified": false,
@@ -60,7 +56,7 @@
       "read_flags": ["PlayerStatus.MaxStamina", "PlayerStatus.ExtraStamina"],
       "address": null,
       "value_type": "float",
-      "notes": "Stubbed: drop verified 1.4.3 live player stamina offset/pointer chain here."
+      "notes": "Stubbed: current stamina is not stored in GameData; requires verified 1.4.3 (277178B7DBA1B6D4) offset (1.4.2 5CB42B1CF25469FB offsets do not apply)."
     },
     "battery_lock": {
       "verified": true,
@@ -70,11 +66,9 @@
       "notes": "Verified in companion_actions.c: checks BATTERY_OWNED and calls F_REFILL(battery, 1) on frame-end tick when SHA-256 prologue guard passes."
     },
     "unbreakable_weapons": {
-      "verified": false,
-      "kind": "tick_or_patch",
-      "address": null,
-      "patch_bytes": null,
-      "notes": "Stubbed: drop verified 1.4.3 held weapon/bow/shield durability code patch or actor offset here."
+      "verified": true,
+      "kind": "gamedata_commit",
+      "notes": "Verified 1.4.3 GUARD_SHA256 GameDataMgr Pouch.{Weapon,Bow,Shield}.Content.Life restoration on frame-end tick."
     },
     "zonai_device_durability": {
       "verified": false,

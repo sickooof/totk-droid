@@ -1,13 +1,12 @@
 package com.aure.totk.modmenu;
 
 import android.app.Activity;
-import android.content.Context;
-import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -16,15 +15,14 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
-import android.util.Log;
+import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.KeyEvent;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -36,569 +34,412 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Floating translucent in-game MOD menu overlay opened by a draggable left-edge pill.
+ * Translucent TotK-aesthetic in-game floating MOD menu overlay.
+ * Opened/closed via ZL/LT + R3 chord (Touch + Gamepad).
  * Keeps UI presentation isolated behind {@link ModMenuBridge}.
  */
 public final class ModMenuOverlay {
-    private static final String PREFS = "mod_menu_ui";
-    private static final String KEY_PILL_Y = "pill_y_ratio";
-    private static final String KEY_TUCKED = "pill_tucked";
-
-    private static final int COL_BACKDROP = 0x99050911;
-    private static final int COL_PANEL_BG = 0xE6101622;
-    private static final int COL_CARD_BG = 0xCC172133;
-    private static final int COL_CARD_ALT = 0xCC1D293E;
-    private static final int COL_GOLD = 0xFFD8BE78;
-    private static final int COL_CYAN = 0xFF66E2C8;
-    private static final int COL_TEXT = 0xFFF2F5F8;
-    private static final int COL_MUTED = 0xFFA2B1C4;
-    private static final int COL_BORDER = 0x66D8BE78;
-    private static final int COL_WARN = 0xFFFFB454;
 
     private enum TopTab { RUPEES, ITEMS, PLAYER }
 
+    // Translucent TotK olive-charcoal glass palette matching the target aesthetic.
+    private static final int COL_SCRIM = 0x44000000;
+    private static final int COL_GLASS = 0xB80E1410;
+    private static final int COL_GLASS_INNER = 0x550C110E;
+    private static final int COL_CARD = 0x66121A14;
+    private static final int COL_CARD_ACTIVE = 0x3BA7BA68;
+    private static final int COL_BORDER = 0x7A9EB36B;
+    private static final int COL_BORDER_DIM = 0x389EB36B;
+    private static final int COL_BORDER_GLOW = 0xFFCEDF8E;
+    private static final int COL_TEXT = 0xFFF4F1E4;
+    private static final int COL_MUTED = 0xFFB8C0AE;
+    private static final int COL_GOLD = 0xFFD9E39A;
+    private static final int COL_TEAL = 0xFF56E2C0;
+    private static final int COL_WARN = 0xFFFFB454;
+
     private final Activity activity;
     private final WindowManager wm;
-    private final SharedPreferences prefs;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ModMenuBridge bridge;
     private final float dp;
 
-    private final Runnable onPillIconsRefresh = new Runnable() {
-        @Override public void run() {
-            if (panelShown && currentTab == TopTab.ITEMS) {
-                renderItemsGrid();
-                renderItemDetail();
-            }
-        }
-    };
-
-    private final Runnable pollTask = new Runnable() {
-        @Override public void run() {
-            if (!resumed || !panelShown) return;
-            refreshAsync(false);
-            main.postDelayed(this, 550);
-        }
-    };
-
-    private static final String TAG = "TotkModMenu";
-    private boolean resumed;
+    private FrameLayout scrimRoot;
+    private LinearLayout panelRoot;
+    private boolean panelAttached;
+    private boolean open;
     private boolean closed;
-    private boolean pillAdded;
-    private boolean panelShown;
-    private boolean tucked;
-    private int pillTries;
-    private float pillYRatio = 0.62f;
-    private Runnable onVisibilityListener;
-
-    private final Runnable retryPillTask = new Runnable() {
-        @Override public void run() {
-            if (resumed && !closed && !pillAdded) {
-                ensurePillAdded();
-            }
-        }
-    };
-
-    private View pillRoot;
-    private WindowManager.LayoutParams pillLp;
-    private TextView pillLabel;
-
-    private FrameLayout panelBackdrop;
-    private WindowManager.LayoutParams panelLp;
 
     private TopTab currentTab = TopTab.RUPEES;
+    private final LinearLayout[] topTabViews = new LinearLayout[3];
+    private final View[] topTabPips = new View[3];
+    private FrameLayout contentHost;
+
+    private View statusDot;
+    private TextView statusBanner;
+
+    // Rupees tab
+    private TextView rupeeTitleView;
+
+    // Items tab
     private ModMenuBridge.Category currentCategory = ModMenuBridge.Category.WEAPONS;
     private boolean onlyOwned;
     private ModMenuBridge.ItemEntry selectedItem;
     private ModMenuBridge.SnapshotState lastSnapshot;
-    private String bannerMessage = "";
-    private boolean bannerIsWarning;
-
-    private TextView tabRupeesBtn, tabItemsBtn, tabPlayerBtn;
-    private TextView statusBannerView;
-    private FrameLayout tabContentHost;
-
-    // Rupees tab views
-    private TextView rupeeValueView;
-
-    // Items tab views
-    private LinearLayout catTabsRow;
-    private TextView filterAllBtn, filterHaveBtn, slotCountView;
+    private final TextView[] catButtons = new TextView[ModMenuBridge.Category.values().length];
+    private TextView haveFilterBtn;
+    private TextView allFilterBtn;
     private GridLayout itemsGrid;
-    private ScrollView itemsGridScroll;
-    private ImageView detailIconView;
-    private TextView detailNameView, detailOwnedView, detailNoteView, detailStatusView, detailAddBtn;
+    private TextView detailTitle;
+    private TextView detailOwned;
+    private ImageView detailIcon;
+    private TextView detailAddBtn;
 
-    // Player tab views
+    // Player tab state
+    private int[] dmgMultValues = {1, 2, 5, 10, 30};
     private final TextView[] dmgButtons = new TextView[5];
-    private static final int[] DMG_VALUES = {1, 2, 5, 10, 30};
+
+    private final Runnable autoRefreshTask = new Runnable() {
+        @Override public void run() {
+            if (closed || !open) return;
+            refreshAsync(false);
+            main.postDelayed(this, 1000L);
+        }
+    };
+
+    private final Runnable retryAttachPanelTask = new Runnable() {
+        @Override public void run() {
+            if (closed || panelAttached || !open) return;
+            attachPanelWindow();
+        }
+    };
 
     public ModMenuOverlay(Activity activity) {
         this.activity = activity;
         this.wm = activity.getWindowManager();
-        this.prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         DisplayMetrics dm = activity.getResources().getDisplayMetrics();
-        this.dp = Math.max(1.0f, dm.density);
-        this.pillYRatio = clamp(prefs.getFloat(KEY_PILL_Y, 0.62f), 0.10f, 0.85f);
-        this.tucked = prefs.getBoolean(KEY_TUCKED, false);
-        this.bridge = new NativeModMenuBridge(activity, () -> main.post(onPillIconsRefresh));
-    }
-
-    public void setOnOpenChanged(Runnable listener) {
-        this.onVisibilityListener = listener;
+        this.dp = Math.max(1f, dm.density);
+        this.bridge = new NativeModMenuBridge(activity, () -> main.post(() -> {
+            if (open && currentTab == TopTab.ITEMS) {
+                renderItemsGrid();
+                renderItemDetail();
+            }
+        }));
+        buildPanelUi();
     }
 
     public boolean isOpen() {
-        return panelShown;
-    }
-
-    public void open() {
-        main.post(() -> {
-            if (resumed && !closed && !panelShown) {
-                showPanel();
-            }
-        });
+        return open;
     }
 
     public void toggle() {
-        main.post(this::togglePanel);
-    }
-
-    public void dismiss() {
-        main.post(this::hidePanel);
-    }
-
-    public void resume() {
-        resumed = true;
-        pillTries = 0;
-        main.removeCallbacks(retryPillTask);
-    }
-
-    public void pause() {
-        resumed = false;
-        main.removeCallbacks(retryPillTask);
-        main.removeCallbacks(pollTask);
-        hidePanel();
-        removePill();
-    }
-
-    public void close() {
         if (closed) return;
-        closed = true;
-        resumed = false;
-        main.removeCallbacksAndMessages(null);
-        hidePanel();
-        removePill();
-        worker.execute(bridge::close);
-        worker.shutdown();
-    }
-
-    private void notifyOpenChanged() {
-        if (onVisibilityListener != null) {
-            onVisibilityListener.run();
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Floating left-edge MOD pill
-    // -------------------------------------------------------------------------
-
-    private void ensurePillAdded() {
-        if (pillAdded || closed || !resumed) return;
-        View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
-        if (decor == null || decor.getWindowToken() == null) {
-            if (pillTries++ < 80) {
-                main.postDelayed(retryPillTask, 120);
-            }
-            return;
-        }
-
-        if (pillRoot == null) {
-            pillRoot = buildPillView();
-        }
-
-        DisplayMetrics dm = activity.getResources().getDisplayMetrics();
-        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
-        pillLp = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG,
-                flags,
-                PixelFormat.TRANSLUCENT);
-        pillLp.token = decor.getWindowToken();
-        pillLp.setTitle("TotkModPill");
-        pillLp.gravity = Gravity.TOP | Gravity.START;
-        pillLp.x = tucked ? 0 : px(8);
-        pillLp.y = Math.round(dm.heightPixels * pillYRatio);
-
-        try {
-            wm.addView(pillRoot, pillLp);
-            pillAdded = true;
-            updatePillAppearance();
-        } catch (RuntimeException firstErr) {
-            Log.w(TAG, "TYPE_APPLICATION_ATTACHED_DIALOG pill failed, retrying with TYPE_APPLICATION_PANEL", firstErr);
-            pillLp.type = WindowManager.LayoutParams.TYPE_APPLICATION_PANEL;
-            try {
-                wm.addView(pillRoot, pillLp);
-                pillAdded = true;
-                updatePillAppearance();
-            } catch (RuntimeException secondErr) {
-                Log.w(TAG, "Mod pill window addView failed", secondErr);
-                pillAdded = false;
-                if (pillTries++ < 80) {
-                    main.postDelayed(retryPillTask, 150);
-                }
-            }
-        }
-    }
-
-    private void removePill() {
-        if (!pillAdded || pillRoot == null) return;
-        try {
-            wm.removeViewImmediate(pillRoot);
-        } catch (Throwable ignored) {
-        }
-        pillAdded = false;
-    }
-
-    private View buildPillView() {
-        LinearLayout box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.HORIZONTAL);
-        box.setGravity(Gravity.CENTER_VERTICAL);
-
-        pillLabel = new TextView(activity);
-        pillLabel.setTextColor(COL_GOLD);
-        pillLabel.setTextSize(12f);
-        pillLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        pillLabel.setIncludeFontPadding(false);
-        box.addView(pillLabel);
-
-        box.setOnTouchListener(new View.OnTouchListener() {
-            float downRawX, downRawY;
-            int startY;
-            boolean dragging;
-
-            @Override public boolean onTouch(View v, MotionEvent ev) {
-                switch (ev.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        downRawX = ev.getRawX();
-                        downRawY = ev.getRawY();
-                        startY = pillLp != null ? pillLp.y : 0;
-                        dragging = false;
-                        return true;
-                    case MotionEvent.ACTION_MOVE:
-                        float dx = ev.getRawX() - downRawX;
-                        float dy = ev.getRawY() - downRawY;
-                        if (!dragging && (Math.abs(dy) > px(8) || Math.abs(dx) > px(14))) {
-                            dragging = true;
-                        }
-                        if (dragging && pillLp != null && pillAdded) {
-                            DisplayMetrics dm = activity.getResources().getDisplayMetrics();
-                            int minY = px(20);
-                            int maxY = Math.max(minY + 1, dm.heightPixels - px(64));
-                            int ny = Math.max(minY, Math.min(maxY, Math.round(startY + dy)));
-                            pillLp.y = ny;
-                            pillYRatio = ny / (float) Math.max(1, dm.heightPixels);
-                            try { wm.updateViewLayout(pillRoot, pillLp); } catch (Throwable ignored) {}
-                        }
-                        return true;
-                    case MotionEvent.ACTION_UP:
-                        if (dragging) {
-                            float dxUp = ev.getRawX() - downRawX;
-                            if (dxUp < -px(22)) {
-                                setTucked(true);
-                            } else if (dxUp > px(22) && tucked) {
-                                setTucked(false);
-                            }
-                            prefs.edit().putFloat(KEY_PILL_Y, pillYRatio).apply();
-                        } else {
-                            if (tucked) {
-                                setTucked(false);
-                            } else {
-                                togglePanel();
-                            }
-                        }
-                        return true;
-                    case MotionEvent.ACTION_CANCEL:
-                        return true;
-                }
-                return false;
-            }
-        });
-
-        box.setOnLongClickListener(v -> {
-            setTucked(!tucked);
-            return true;
-        });
-
-        return box;
-    }
-
-    private void setTucked(boolean tuck) {
-        tucked = tuck;
-        prefs.edit().putBoolean(KEY_TUCKED, tucked).apply();
-        updatePillAppearance();
-    }
-
-    private void updatePillAppearance() {
-        if (pillRoot == null || pillLabel == null) return;
-        if (tucked) {
-            pillLabel.setText("›");
-            pillLabel.setPadding(px(4), px(12), px(5), px(12));
-            pillRoot.setBackground(roundRect(0x99101622, 0x66D8BE78, 1, 0, 10, 10, 0));
-            if (pillLp != null && pillAdded) {
-                pillLp.x = 0;
-                try { wm.updateViewLayout(pillRoot, pillLp); } catch (Throwable ignored) {}
-            }
-        } else {
-            pillLabel.setText("MOD");
-            pillLabel.setPadding(px(12), px(8), px(12), px(8));
-            pillRoot.setBackground(roundRect(0xE6101622, COL_GOLD, 1.5f, 16, 16, 16, 16));
-            pillRoot.setElevation(px(6));
-            if (pillLp != null && pillAdded) {
-                pillLp.x = px(8);
-                try { wm.updateViewLayout(pillRoot, pillLp); } catch (Throwable ignored) {}
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Floating Modal Overlay Panel
-    // -------------------------------------------------------------------------
-
-    private void togglePanel() {
-        if (panelShown) hidePanel();
+        if (open) dismiss();
         else showPanel();
     }
 
+    public void dismiss() {
+        if (!open) return;
+        open = false;
+        main.removeCallbacks(autoRefreshTask);
+        if (scrimRoot != null) {
+            scrimRoot.setVisibility(View.GONE);
+        }
+    }
+
+    public void resume() {
+        if (closed) return;
+        if (open) {
+            attachPanelWindow();
+            if (scrimRoot != null) scrimRoot.setVisibility(View.VISIBLE);
+            main.removeCallbacks(autoRefreshTask);
+            main.post(autoRefreshTask);
+        }
+    }
+
+    public void pause() {
+        main.removeCallbacks(autoRefreshTask);
+        main.removeCallbacks(retryAttachPanelTask);
+        detachPanelWindow();
+    }
+
+    public void close() {
+        closed = true;
+        open = false;
+        main.removeCallbacksAndMessages(null);
+        detachPanelWindow();
+        bridge.close();
+        worker.shutdownNow();
+    }
+
     private void showPanel() {
-        if (panelShown || closed || !resumed) return;
-        View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
-        if (decor == null || decor.getWindowToken() == null) return;
-
-        if (panelBackdrop == null) {
-            buildPanel();
+        if (closed) return;
+        open = true;
+        attachPanelWindow();
+        if (scrimRoot != null) {
+            scrimRoot.setVisibility(View.VISIBLE);
+            scrimRoot.bringToFront();
         }
-        panelLp = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG,
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                        | WindowManager.LayoutParams.FLAG_DIM_BEHIND,
-                PixelFormat.TRANSLUCENT);
-        panelLp.token = decor.getWindowToken();
-        panelLp.setTitle("TotkModMenu");
-        panelLp.dimAmount = 0.35f;
-
-        try {
-            wm.addView(panelBackdrop, panelLp);
-        } catch (RuntimeException firstErr) {
-            Log.w(TAG, "TYPE_APPLICATION_ATTACHED_DIALOG panel failed, retrying with TYPE_APPLICATION_PANEL", firstErr);
-            panelLp.type = WindowManager.LayoutParams.TYPE_APPLICATION_PANEL;
-            try {
-                wm.addView(panelBackdrop, panelLp);
-            } catch (RuntimeException secondErr) {
-                Log.w(TAG, "Mod panel window addView failed", secondErr);
-                panelShown = false;
-                return;
-            }
-        }
-        panelShown = true;
-        if (pillRoot != null) pillRoot.setVisibility(View.GONE);
-        panelBackdrop.requestFocus();
-        notifyOpenChanged();
         renderActiveTab();
         refreshAsync(true);
-        main.removeCallbacks(pollTask);
-        main.postDelayed(pollTask, 550);
+        main.removeCallbacks(autoRefreshTask);
+        main.postDelayed(autoRefreshTask, 1000L);
     }
 
-    private void hidePanel() {
-        main.removeCallbacks(pollTask);
-        if (!panelShown) return;
-        try {
-            if (panelBackdrop != null) wm.removeViewImmediate(panelBackdrop);
-        } catch (Throwable ignored) {
+    private void attachPanelWindow() {
+        if (closed || panelAttached || scrimRoot == null) return;
+        View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
+        if (decor == null || decor.getWindowToken() == null) {
+            main.removeCallbacks(retryAttachPanelTask);
+            main.postDelayed(retryAttachPanelTask, 120L);
+            return;
         }
-        panelShown = false;
-        if (pillRoot != null) pillRoot.setVisibility(View.VISIBLE);
-        notifyOpenChanged();
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        lp.token = decor.getWindowToken();
+        lp.gravity = Gravity.CENTER;
+        try {
+            wm.addView(scrimRoot, lp);
+            panelAttached = true;
+        } catch (RuntimeException ignored) {
+            panelAttached = false;
+            main.removeCallbacks(retryAttachPanelTask);
+            main.postDelayed(retryAttachPanelTask, 200L);
+        }
     }
 
-    private void buildPanel() {
-        panelBackdrop = new FrameLayout(activity) {
-            @Override public boolean dispatchKeyEvent(KeyEvent event) {
-                if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-                    if (event.getAction() == KeyEvent.ACTION_UP) {
-                        hidePanel();
-                    }
-                    return true;
-                }
-                return super.dispatchKeyEvent(event);
+    private void detachPanelWindow() {
+        if (panelAttached && scrimRoot != null) {
+            try {
+                wm.removeViewImmediate(scrimRoot);
+            } catch (RuntimeException ignored) {
             }
-        };
-        panelBackdrop.setBackgroundColor(COL_BACKDROP);
-        panelBackdrop.setFocusableInTouchMode(true);
-        panelBackdrop.setOnClickListener(v -> hidePanel());
+            panelAttached = false;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Main Overlay Frame
+    // -------------------------------------------------------------------------
+
+    private void buildPanelUi() {
+        scrimRoot = new FrameLayout(activity);
+        scrimRoot.setBackgroundColor(COL_SCRIM);
+        scrimRoot.setVisibility(View.GONE);
+        scrimRoot.setClickable(true);
+        scrimRoot.setOnClickListener(v -> dismiss());
 
         DisplayMetrics dm = activity.getResources().getDisplayMetrics();
-        int cardW = Math.min(Math.round(dm.widthPixels * 0.88f), px(760));
-        int cardH = Math.min(Math.round(dm.heightPixels * 0.86f), px(480));
+        int screenW = Math.max(dm.widthPixels, dm.heightPixels);
+        int screenH = Math.min(dm.widthPixels, dm.heightPixels);
+        int panelW = Math.min(Math.round(screenW * 0.86f), px(820));
+        int panelH = Math.min(Math.round(screenH * 0.86f), px(455));
 
-        LinearLayout card = new LinearLayout(activity);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(roundRect(COL_PANEL_BG, COL_GOLD, 1.5f, 14, 14, 14, 14));
-        card.setPadding(px(14), px(10), px(14), px(10));
-        card.setClickable(true); // prevent backdrop click from closing when tapping card
+        panelRoot = new LinearLayout(activity);
+        panelRoot.setOrientation(LinearLayout.VERTICAL);
+        panelRoot.setBackground(roundRect(COL_GLASS, COL_BORDER, 1.2f, 10, 10, 10, 10));
+        panelRoot.setPadding(px(16), px(10), px(16), px(10));
+        panelRoot.setClickable(true);
+        panelRoot.setOnClickListener(v -> {}); // absorb clicks inside menu
 
-        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(cardW, cardH, Gravity.CENTER);
-        panelBackdrop.addView(card, cardLp);
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(panelW, panelH, Gravity.CENTER);
+        scrimRoot.addView(panelRoot, panelLp);
 
-        // Top Header + 3 Tabs
-        LinearLayout header = new LinearLayout(activity);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(0, 0, 0, px(8));
+        panelRoot.addView(buildHeaderBar(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // Inner framed content box matching screenshot hairline frame
+        LinearLayout innerFrame = new LinearLayout(activity);
+        innerFrame.setOrientation(LinearLayout.VERTICAL);
+        innerFrame.setBackground(roundRect(COL_GLASS_INNER, COL_BORDER_DIM, 1.0f, 6, 6, 6, 6));
+        innerFrame.setPadding(px(12), px(10), px(12), px(8));
+        LinearLayout.LayoutParams innerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        innerLp.topMargin = px(6);
+        panelRoot.addView(innerFrame, innerLp);
+
+        contentHost = new FrameLayout(activity);
+        innerFrame.addView(contentHost, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        innerFrame.addView(buildFooterBar(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private View buildHeaderBar() {
+        FrameLayout bar = new FrameLayout(activity);
+        bar.setPadding(px(2), 0, px(2), px(2));
+
+        // Left: Sparkle + Title
+        LinearLayout titleRow = new LinearLayout(activity);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView star = new TextView(activity);
+        star.setText("\u2726");
+        star.setTextColor(COL_GOLD);
+        star.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        star.setPadding(0, 0, px(8), 0);
         TextView title = new TextView(activity);
-        title.setText("TOTK MOD MENU");
-        title.setTextColor(COL_GOLD);
-        title.setTextSize(15f);
+        title.setText("Mod menu");
+        title.setTextColor(COL_TEXT);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
-        header.addView(title, titleLp);
+        titleRow.addView(star);
+        titleRow.addView(title);
+        bar.addView(titleRow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.START | Gravity.CENTER_VERTICAL));
 
-        tabRupeesBtn = makeTopTabButton("Rupees", TopTab.RUPEES);
-        tabItemsBtn = makeTopTabButton("Items", TopTab.ITEMS);
-        tabPlayerBtn = makeTopTabButton("Player", TopTab.PLAYER);
-        header.addView(tabRupeesBtn, marginLp(0, 0, px(6), 0));
-        header.addView(tabItemsBtn, marginLp(0, 0, px(6), 0));
-        header.addView(tabPlayerBtn);
-        card.addView(header);
+        // Center: 3 icon + text tabs with glowing diamond pip below active tab
+        LinearLayout tabsRow = new LinearLayout(activity);
+        tabsRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabsRow.setGravity(Gravity.CENTER);
+        TopTab[] tabs = TopTab.values();
+        String[] labels = {"Rupees", "Items", "Player"};
+        int[] iconKinds = {0, 1, 2};
+        for (int i = 0; i < tabs.length; i++) {
+            final TopTab t = tabs[i];
+            LinearLayout holder = new LinearLayout(activity);
+            holder.setOrientation(LinearLayout.VERTICAL);
+            holder.setGravity(Gravity.CENTER_HORIZONTAL);
+            LinearLayout.LayoutParams hlp = marginLp(px(4), 0, px(4), 0);
 
-        // Thin divider
-        View div = new View(activity);
-        div.setBackgroundColor(0x33D8BE78);
-        card.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(1)));
+            LinearLayout btn = new LinearLayout(activity);
+            btn.setOrientation(LinearLayout.VERTICAL);
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(px(14), px(4), px(14), px(4));
+            btn.setClickable(true);
+            btn.setFocusable(false);
 
-        // Non-blocking status banner
-        statusBannerView = new TextView(activity);
-        statusBannerView.setTextSize(11.5f);
-        statusBannerView.setPadding(px(8), px(4), px(8), px(4));
-        statusBannerView.setVisibility(View.GONE);
-        LinearLayout.LayoutParams bannerLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bannerLp.topMargin = px(6);
-        card.addView(statusBannerView, bannerLp);
+            ImageView iv = new ImageView(activity);
+            iv.setImageDrawable(new TabIconDrawable(iconKinds[i], COL_TEXT));
+            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(px(15), px(15));
+            ivLp.bottomMargin = px(1);
 
-        // Tab content host
-        tabContentHost = new FrameLayout(activity);
-        LinearLayout.LayoutParams hostLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
-        hostLp.topMargin = px(8);
-        card.addView(tabContentHost, hostLp);
-
-        // Footer bar with Tuck button on left + "X Close" button on bottom-right
-        LinearLayout footer = new LinearLayout(activity);
-        footer.setOrientation(LinearLayout.HORIZONTAL);
-        footer.setGravity(Gravity.CENTER_VERTICAL);
-        footer.setPadding(0, px(8), 0, 0);
-
-        TextView shortcutHint = new TextView(activity);
-        shortcutHint.setText("Shortcut: ZL/LT + R3");
-        shortcutHint.setTextColor(COL_MUTED);
-        shortcutHint.setTextSize(11.5f);
-        footer.addView(shortcutHint);
-
-        View spacer = new View(activity);
-        footer.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-
-        TextView closeBtn = new TextView(activity);
-        closeBtn.setText("X Close");
-        closeBtn.setTextColor(COL_TEXT);
-        closeBtn.setTextSize(13f);
-        closeBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        closeBtn.setPadding(px(16), px(7), px(16), px(7));
-        closeBtn.setBackground(roundRect(0xCC2A1A22, 0xAAFF7A7A, 1f, 10, 10, 10, 10));
-        closeBtn.setOnClickListener(v -> hidePanel());
-        footer.addView(closeBtn);
-
-        card.addView(footer);
-        updateTopTabsStyle();
-    }
-
-    private TextView makeTopTabButton(String label, TopTab tab) {
-        TextView tv = new TextView(activity);
-        tv.setText(label);
-        tv.setTextSize(13f);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(px(14), px(6), px(14), px(6));
-        tv.setOnClickListener(v -> {
-            if (currentTab != tab) {
-                currentTab = tab;
-                updateTopTabsStyle();
-                renderActiveTab();
-            }
-        });
-        return tv;
-    }
-
-    private void updateTopTabsStyle() {
-        styleTab(tabRupeesBtn, currentTab == TopTab.RUPEES);
-        styleTab(tabItemsBtn, currentTab == TopTab.ITEMS);
-        styleTab(tabPlayerBtn, currentTab == TopTab.PLAYER);
-    }
-
-    private void styleTab(TextView tv, boolean active) {
-        if (tv == null) return;
-        if (active) {
-            tv.setTextColor(0xFF0E131D);
-            tv.setBackground(roundRect(COL_GOLD, COL_GOLD, 1f, 8, 8, 8, 8));
-        } else {
+            TextView tv = new TextView(activity);
+            tv.setText(labels[i]);
             tv.setTextColor(COL_TEXT);
-            tv.setBackground(roundRect(COL_CARD_BG, COL_BORDER, 1f, 8, 8, 8, 8));
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+
+            btn.addView(iv, ivLp);
+            btn.addView(tv);
+            btn.setOnClickListener(v -> {
+                currentTab = t;
+                renderActiveTab();
+            });
+
+            View pip = new View(activity);
+            pip.setBackground(new DiamondPipDrawable(COL_GOLD));
+            LinearLayout.LayoutParams pipLp = new LinearLayout.LayoutParams(px(7), px(7));
+            pipLp.topMargin = px(2);
+
+            topTabViews[i] = btn;
+            topTabPips[i] = pip;
+            holder.addView(btn);
+            holder.addView(pip, pipLp);
+            tabsRow.addView(holder, hlp);
         }
+        bar.addView(tabsRow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER));
+
+        return bar;
     }
 
-    private void showBanner(String msg, boolean warning) {
-        bannerMessage = msg == null ? "" : msg;
-        bannerIsWarning = warning;
-        if (statusBannerView == null) return;
-        if (bannerMessage.isEmpty()) {
-            statusBannerView.setVisibility(View.GONE);
-        } else {
-            statusBannerView.setVisibility(View.VISIBLE);
-            statusBannerView.setText(bannerMessage);
-            statusBannerView.setTextColor(warning ? COL_WARN : COL_CYAN);
-            statusBannerView.setBackground(roundRect(
-                    warning ? 0x443B2710 : 0x4410332C,
-                    warning ? COL_WARN : COL_CYAN,
-                    1f, 8, 8, 8, 8));
+    private View buildFooterBar() {
+        LinearLayout wrap = new LinearLayout(activity);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+
+        View divider = new View(activity);
+        divider.setBackgroundColor(COL_BORDER_DIM);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, px(0.8f)));
+        divLp.topMargin = px(4);
+        divLp.bottomMargin = px(6);
+        wrap.addView(divider, divLp);
+
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        statusDot = new View(activity);
+        statusDot.setBackground(roundRect(COL_TEAL, 0, 0, 4, 4, 4, 4));
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(px(5), px(5));
+        dotLp.rightMargin = px(8);
+
+        statusBanner = new TextView(activity);
+        statusBanner.setTextColor(COL_MUTED);
+        statusBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        statusBanner.setText("Tap an amount to add it");
+        statusBanner.setSingleLine(true);
+        statusBanner.setEllipsize(TextUtils.TruncateAt.END);
+
+        LinearLayout closeBtn = new LinearLayout(activity);
+        closeBtn.setOrientation(LinearLayout.HORIZONTAL);
+        closeBtn.setGravity(Gravity.CENTER_VERTICAL);
+        closeBtn.setPadding(px(12), px(4), px(6), px(4));
+        closeBtn.setClickable(true);
+        closeBtn.setOnClickListener(v -> dismiss());
+        TextView xMark = new TextView(activity);
+        xMark.setText("\u2715");
+        xMark.setTextColor(COL_TEXT);
+        xMark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        xMark.setPadding(0, 0, px(6), 0);
+        TextView closeTxt = new TextView(activity);
+        closeTxt.setText("Close");
+        closeTxt.setTextColor(COL_TEXT);
+        closeTxt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        closeTxt.setTypeface(Typeface.DEFAULT_BOLD);
+        closeBtn.addView(xMark);
+        closeBtn.addView(closeTxt);
+
+        row.addView(statusDot, dotLp);
+        row.addView(statusBanner, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(closeBtn);
+        wrap.addView(row);
+        return wrap;
+    }
+
+    private void showBanner(String message, boolean warn) {
+        if (statusBanner == null) return;
+        statusBanner.setText(message != null ? message : "");
+        statusBanner.setTextColor(warn ? COL_WARN : COL_MUTED);
+        if (statusDot != null) {
+            statusDot.setBackground(roundRect(warn ? COL_WARN : COL_TEAL, 0, 0, 4, 4, 4, 4));
         }
     }
 
     private void renderActiveTab() {
-        if (tabContentHost == null) return;
-        tabContentHost.removeAllViews();
-        switch (currentTab) {
-            case RUPEES:
-                tabContentHost.addView(buildRupeesTab());
-                updateRupeeText();
-                break;
-            case ITEMS:
-                tabContentHost.addView(buildItemsTab());
-                renderItemsGrid();
-                renderItemDetail();
-                break;
-            case PLAYER:
-                tabContentHost.addView(buildPlayerTab());
-                break;
+        for (int i = 0; i < 3; i++) {
+            boolean active = (currentTab.ordinal() == i);
+            topTabViews[i].setBackground(active
+                    ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.1f, 6, 6, 6, 6)
+                    : roundRect(0x00000000, 0x00000000, 0, 6, 6, 6, 6));
+            topTabPips[i].setVisibility(active ? View.VISIBLE : View.INVISIBLE);
+        }
+        contentHost.removeAllViews();
+        if (currentTab == TopTab.RUPEES) {
+            contentHost.addView(buildRupeesView(), new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            updateRupeeText();
+            showBanner("Tap an amount to add it", false);
+        } else if (currentTab == TopTab.ITEMS) {
+            contentHost.addView(buildItemsView(), new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            renderItemsGrid();
+            renderItemDetail();
+            showBanner("Select an item and tap Add", false);
+        } else {
+            contentHost.addView(buildPlayerView(), new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            showBanner("Locks stay on after you close the menu, until you turn them off or the game closes.", false);
         }
     }
 
@@ -606,78 +447,74 @@ public final class ModMenuOverlay {
     // Tab 1: Rupees
     // -------------------------------------------------------------------------
 
-    private View buildRupeesTab() {
+    private View buildRupeesView() {
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
-        root.setPadding(px(16), px(12), px(16), px(12));
-        root.setBackground(roundRect(COL_CARD_BG, COL_BORDER, 1f, 12, 12, 12, 12));
+        root.setPadding(px(16), px(8), px(16), px(8));
 
-        rupeeValueView = new TextView(activity);
-        rupeeValueView.setTextColor(COL_GOLD);
-        rupeeValueView.setTextSize(26f);
-        rupeeValueView.setTypeface(Typeface.DEFAULT_BOLD);
-        rupeeValueView.setGravity(Gravity.CENTER);
-        root.addView(rupeeValueView);
+        // Emerald Rupee inside gold-olive ring matching screenshot 1
+        FrameLayout ringWrap = new FrameLayout(activity);
+        ringWrap.setBackground(roundRect(0x28101812, COL_GOLD, 1.3f, 40, 40, 40, 40));
+        ImageView gem = new ImageView(activity);
+        gem.setImageDrawable(new RupeeGemDrawable());
+        ringWrap.addView(gem, new FrameLayout.LayoutParams(px(40), px(40), Gravity.CENTER));
+        LinearLayout.LayoutParams ringLp = new LinearLayout.LayoutParams(px(68), px(68));
+        ringLp.bottomMargin = px(12);
+        root.addView(ringWrap, ringLp);
 
-        TextView subtitle = new TextView(activity);
-        subtitle.setText("A wallet holds up to 999,999");
-        subtitle.setTextColor(COL_MUTED);
-        subtitle.setTextSize(13f);
-        subtitle.setGravity(Gravity.CENTER);
+        rupeeTitleView = new TextView(activity);
+        rupeeTitleView.setTextColor(COL_TEXT);
+        rupeeTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f);
+        rupeeTitleView.setTypeface(Typeface.DEFAULT_BOLD);
+        rupeeTitleView.setGravity(Gravity.CENTER);
+        root.addView(rupeeTitleView);
+
+        TextView sub = new TextView(activity);
+        sub.setText("A wallet holds up to 999,999");
+        sub.setTextColor(COL_MUTED);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        sub.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = px(4);
+        subLp.topMargin = px(3);
         subLp.bottomMargin = px(20);
-        root.addView(subtitle, subLp);
+        root.addView(sub, subLp);
 
         LinearLayout btnRow = new LinearLayout(activity);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER);
-
-        btnRow.addView(makeRupeeActionButton("+100", 100, false), marginLp(0, 0, px(10), 0));
-        btnRow.addView(makeRupeeActionButton("+1,000", 1000, false), marginLp(0, 0, px(10), 0));
-        btnRow.addView(makeRupeeActionButton("+10,000", 10000, false), marginLp(0, 0, px(10), 0));
-        btnRow.addView(makeRupeeActionButton("Max", 0, true));
+        String[] labels = {"+100", "+1,000", "+10,000", "Max"};
+        int[] deltas = {100, 1000, 10000, 999999};
+        boolean[] isMax = {false, false, false, true};
+        for (int i = 0; i < labels.length; i++) {
+            final int delta = deltas[i];
+            final boolean maxFlag = isMax[i];
+            TextView b = new TextView(activity);
+            b.setText(labels[i]);
+            b.setTextColor(COL_TEXT);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            b.setGravity(Gravity.CENTER);
+            b.setBackground(roundRect(COL_CARD, COL_BORDER, 1.1f, 6, 6, 6, 6));
+            b.setPadding(px(14), px(10), px(14), px(10));
+            b.setClickable(true);
+            b.setOnClickListener(v -> runBridgeAction(() -> bridge.addRupees(delta, maxFlag)));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(px(96), ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.setMargins(px(6), 0, px(6), 0);
+            btnRow.addView(b, blp);
+        }
         root.addView(btnRow);
-
-        TextView helper = new TextView(activity);
-        helper.setText("Tap an amount to add it");
-        helper.setTextColor(COL_MUTED);
-        helper.setTextSize(12.5f);
-        helper.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams helpLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        helpLp.topMargin = px(20);
-        root.addView(helper, helpLp);
-
         return root;
     }
 
-    private TextView makeRupeeActionButton(String text, int delta, boolean setMax) {
-        TextView btn = new TextView(activity);
-        btn.setText(text);
-        btn.setTextColor(setMax ? 0xFF0E131D : COL_TEXT);
-        btn.setTextSize(14f);
-        btn.setTypeface(Typeface.DEFAULT_BOLD);
-        btn.setGravity(Gravity.CENTER);
-        btn.setMinWidth(px(92));
-        btn.setPadding(px(16), px(12), px(16), px(12));
-        btn.setBackground(roundRect(
-                setMax ? COL_CYAN : COL_CARD_ALT,
-                setMax ? COL_CYAN : COL_GOLD,
-                1.2f, 10, 10, 10, 10));
-        btn.setOnClickListener(v -> runBridgeAction(() -> bridge.addRupees(delta, setMax)));
-        return btn;
-    }
-
     private void updateRupeeText() {
-        if (rupeeValueView == null) return;
-        if (lastSnapshot != null && lastSnapshot.ready) {
-            String formatted = NumberFormat.getIntegerInstance(Locale.US).format(Math.max(0, lastSnapshot.rupees));
-            rupeeValueView.setText("Rupees: " + formatted);
+        if (rupeeTitleView == null) return;
+        if (lastSnapshot != null && lastSnapshot.ready && lastSnapshot.rupees >= 0) {
+            String formatted = NumberFormat.getIntegerInstance(Locale.US).format(lastSnapshot.rupees);
+            rupeeTitleView.setText("Rupees: " + formatted);
         } else {
-            rupeeValueView.setText("Rupees: --");
+            rupeeTitleView.setText("Rupees: --");
         }
     }
 
@@ -685,655 +522,580 @@ public final class ModMenuOverlay {
     // Tab 2: Items
     // -------------------------------------------------------------------------
 
-    private View buildItemsTab() {
+    private View buildItemsView() {
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
 
-        // Top controls row: Category sub-tabs + Have/All toggles
-        LinearLayout topControls = new LinearLayout(activity);
-        topControls.setOrientation(LinearLayout.HORIZONTAL);
-        topControls.setGravity(Gravity.CENTER_VERTICAL);
-        topControls.setPadding(0, 0, 0, px(6));
+        // Sub-tabs row: Categories on left + Have / All filter on right
+        LinearLayout topBar = new LinearLayout(activity);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(0, 0, 0, px(6));
 
-        catTabsRow = new LinearLayout(activity);
-        catTabsRow.setOrientation(LinearLayout.HORIZONTAL);
-        for (ModMenuBridge.Category cat : ModMenuBridge.Category.values()) {
+        HorizontalScrollView catScroll = new HorizontalScrollView(activity);
+        catScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout catRow = new LinearLayout(activity);
+        catRow.setOrientation(LinearLayout.HORIZONTAL);
+        ModMenuBridge.Category[] cats = ModMenuBridge.Category.values();
+        for (int i = 0; i < cats.length; i++) {
+            final ModMenuBridge.Category cat = cats[i];
             TextView tv = new TextView(activity);
             tv.setText(cat.label);
-            tv.setTag(cat);
-            tv.setTextSize(11.5f);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             tv.setTypeface(Typeface.DEFAULT_BOLD);
             tv.setPadding(px(10), px(5), px(10), px(5));
+            tv.setClickable(true);
             tv.setOnClickListener(v -> {
-                if (currentCategory != cat) {
-                    currentCategory = cat;
-                    selectedItem = null;
-                    styleCategoryTabs();
-                    renderItemsGrid();
-                    renderItemDetail();
-                }
+                currentCategory = cat;
+                selectedItem = null;
+                styleItemsSubTabs();
+                renderItemsGrid();
+                renderItemDetail();
             });
-            catTabsRow.addView(tv, marginLp(0, 0, px(5), 0));
+            catButtons[i] = tv;
+            LinearLayout.LayoutParams clp = marginLp(0, 0, px(4), 0);
+            catRow.addView(tv, clp);
         }
+        catScroll.addView(catRow);
+        topBar.addView(catScroll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        android.widget.HorizontalScrollView hScroll = new android.widget.HorizontalScrollView(activity);
-        hScroll.setHorizontalScrollBarEnabled(false);
-        hScroll.addView(catTabsRow);
-        topControls.addView(hScroll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        filterAllBtn = new TextView(activity);
-        filterAllBtn.setText("All");
-        filterAllBtn.setTextSize(11.5f);
-        filterAllBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        filterAllBtn.setPadding(px(10), px(5), px(10), px(5));
-        filterAllBtn.setOnClickListener(v -> {
-            if (onlyOwned) {
-                onlyOwned = false;
-                styleFilterButtons();
-                renderItemsGrid();
-                renderItemDetail();
-            }
+        haveFilterBtn = new TextView(activity);
+        haveFilterBtn.setText("Have");
+        haveFilterBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        haveFilterBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        haveFilterBtn.setPadding(px(9), px(4), px(9), px(4));
+        haveFilterBtn.setClickable(true);
+        haveFilterBtn.setOnClickListener(v -> {
+            onlyOwned = true;
+            styleItemsSubTabs();
+            renderItemsGrid();
+            renderItemDetail();
         });
 
-        filterHaveBtn = new TextView(activity);
-        filterHaveBtn.setText("Have");
-        filterHaveBtn.setTextSize(11.5f);
-        filterHaveBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        filterHaveBtn.setPadding(px(10), px(5), px(10), px(5));
-        filterHaveBtn.setOnClickListener(v -> {
-            if (!onlyOwned) {
-                onlyOwned = true;
-                styleFilterButtons();
-                renderItemsGrid();
-                renderItemDetail();
-            }
+        allFilterBtn = new TextView(activity);
+        allFilterBtn.setText("All");
+        allFilterBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        allFilterBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        allFilterBtn.setPadding(px(9), px(4), px(9), px(4));
+        allFilterBtn.setClickable(true);
+        allFilterBtn.setOnClickListener(v -> {
+            onlyOwned = false;
+            styleItemsSubTabs();
+            renderItemsGrid();
+            renderItemDetail();
         });
+        topBar.addView(haveFilterBtn, marginLp(px(6), 0, px(3), 0));
+        topBar.addView(allFilterBtn);
+        root.addView(topBar);
 
-        topControls.addView(filterHaveBtn, marginLp(px(6), 0, px(4), 0));
-        topControls.addView(filterAllBtn);
-        root.addView(topControls);
+        styleItemsSubTabs();
 
-        // Split pane: left item grid, right detail panel
+        // Split: Left item grid + Right detail card
         LinearLayout split = new LinearLayout(activity);
         split.setOrientation(LinearLayout.HORIZONTAL);
-        split.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        LinearLayout leftPane = new LinearLayout(activity);
-        leftPane.setOrientation(LinearLayout.VERTICAL);
-        leftPane.setBackground(roundRect(COL_CARD_BG, COL_BORDER, 1f, 10, 10, 10, 10));
-        leftPane.setPadding(px(6), px(6), px(6), px(6));
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.45f);
-        leftLp.rightMargin = px(8);
-
-        slotCountView = new TextView(activity);
-        slotCountView.setTextColor(COL_MUTED);
-        slotCountView.setTextSize(11f);
-        slotCountView.setPadding(px(4), 0, px(4), px(4));
-        leftPane.addView(slotCountView);
-
-        itemsGridScroll = new ScrollView(activity);
+        ScrollView gridScroll = new ScrollView(activity);
+        gridScroll.setFillViewport(false);
         itemsGrid = new GridLayout(activity);
-        itemsGrid.setColumnCount(3);
-        itemsGridScroll.addView(itemsGrid, new ViewGroup.LayoutParams(
+        itemsGrid.setColumnCount(5);
+        gridScroll.addView(itemsGrid, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        leftPane.addView(itemsGridScroll, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.62f);
+        leftLp.rightMargin = px(8);
+        split.addView(gridScroll, leftLp);
+
+        LinearLayout detailCard = new LinearLayout(activity);
+        detailCard.setOrientation(LinearLayout.VERTICAL);
+        detailCard.setBackground(roundRect(COL_GLASS_INNER, COL_BORDER_DIM, 1f, 6, 6, 6, 6));
+        detailCard.setPadding(px(14), px(12), px(14), px(12));
+
+        detailTitle = new TextView(activity);
+        detailTitle.setTextColor(COL_TEXT);
+        detailTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        detailTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        detailTitle.setSingleLine(true);
+        detailTitle.setEllipsize(TextUtils.TruncateAt.END);
+        detailCard.addView(detailTitle);
+
+        detailOwned = new TextView(activity);
+        detailOwned.setTextColor(COL_MUTED);
+        detailOwned.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        LinearLayout.LayoutParams ownLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ownLp.topMargin = px(2);
+        detailCard.addView(detailOwned, ownLp);
+
+        FrameLayout centerWrap = new FrameLayout(activity);
+        FrameLayout iconRing = new FrameLayout(activity);
+        iconRing.setBackground(roundRect(0x28101812, COL_GOLD, 1.2f, 52, 52, 52, 52));
+        detailIcon = new ImageView(activity);
+        detailIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iconRing.addView(detailIcon, new FrameLayout.LayoutParams(px(58), px(58), Gravity.CENTER));
+        centerWrap.addView(iconRing, new FrameLayout.LayoutParams(px(86), px(86), Gravity.CENTER));
+        detailCard.addView(centerWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        split.addView(leftPane, leftLp);
-
-        // Right detail panel
-        LinearLayout rightPane = new LinearLayout(activity);
-        rightPane.setOrientation(LinearLayout.VERTICAL);
-        rightPane.setGravity(Gravity.CENTER_HORIZONTAL);
-        rightPane.setBackground(roundRect(COL_CARD_BG, COL_BORDER, 1f, 10, 10, 10, 10));
-        rightPane.setPadding(px(12), px(12), px(12), px(12));
-        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f);
-
-        detailIconView = new ImageView(activity);
-        detailIconView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(px(64), px(64));
-        iconLp.bottomMargin = px(8);
-        rightPane.addView(detailIconView, iconLp);
-
-        detailNameView = new TextView(activity);
-        detailNameView.setTextColor(COL_GOLD);
-        detailNameView.setTextSize(14f);
-        detailNameView.setTypeface(Typeface.DEFAULT_BOLD);
-        detailNameView.setGravity(Gravity.CENTER);
-        rightPane.addView(detailNameView);
-
-        detailNoteView = new TextView(activity);
-        detailNoteView.setTextColor(COL_MUTED);
-        detailNoteView.setTextSize(11.5f);
-        detailNoteView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        noteLp.topMargin = px(4);
-        rightPane.addView(detailNoteView, noteLp);
-
-        detailOwnedView = new TextView(activity);
-        detailOwnedView.setTextColor(COL_TEXT);
-        detailOwnedView.setTextSize(12.5f);
-        detailOwnedView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams ownedLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ownedLp.topMargin = px(10);
-        rightPane.addView(detailOwnedView, ownedLp);
-
-        detailStatusView = new TextView(activity);
-        detailStatusView.setTextColor(COL_WARN);
-        detailStatusView.setTextSize(11.5f);
-        detailStatusView.setGravity(Gravity.CENTER);
-        detailStatusView.setVisibility(View.GONE);
-        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stLp.topMargin = px(8);
-        rightPane.addView(detailStatusView, stLp);
-
-        View detailSpacer = new View(activity);
-        rightPane.addView(detailSpacer, new LinearLayout.LayoutParams(1, 0, 1f));
 
         detailAddBtn = new TextView(activity);
         detailAddBtn.setText("Add");
-        detailAddBtn.setTextColor(0xFF0E131D);
-        detailAddBtn.setTextSize(13.5f);
+        detailAddBtn.setTextColor(COL_TEXT);
+        detailAddBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         detailAddBtn.setTypeface(Typeface.DEFAULT_BOLD);
         detailAddBtn.setGravity(Gravity.CENTER);
-        detailAddBtn.setPadding(px(18), px(9), px(18), px(9));
-        detailAddBtn.setBackground(roundRect(COL_CYAN, COL_CYAN, 1f, 10, 10, 10, 10));
-        detailAddBtn.setOnClickListener(v -> onAddSelectedItem());
-        rightPane.addView(detailAddBtn, new LinearLayout.LayoutParams(
+        detailAddBtn.setPadding(px(12), px(9), px(12), px(9));
+        detailAddBtn.setBackground(roundRect(COL_CARD, COL_BORDER_GLOW, 1.1f, 6, 6, 6, 6));
+        detailAddBtn.setClickable(true);
+        detailAddBtn.setOnClickListener(v -> {
+            final ModMenuBridge.ItemEntry item = selectedItem;
+            final ModMenuBridge.SnapshotState snap = lastSnapshot;
+            if (item == null) {
+                showBanner("Select an item first", true);
+                return;
+            }
+            runBridgeAction(() -> bridge.addItem(item, snap));
+        });
+        detailCard.addView(detailAddBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        split.addView(rightPane, rightLp);
-        root.addView(split);
-
-        styleCategoryTabs();
-        styleFilterButtons();
+        split.addView(detailCard, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.38f));
+        root.addView(split, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         return root;
     }
 
-    private void styleCategoryTabs() {
-        if (catTabsRow == null) return;
-        for (int i = 0; i < catTabsRow.getChildCount(); i++) {
-            View child = catTabsRow.getChildAt(i);
-            if (!(child instanceof TextView)) continue;
-            TextView tv = (TextView) child;
-            boolean active = child.getTag() == currentCategory;
-            tv.setTextColor(active ? 0xFF0E131D : COL_TEXT);
-            tv.setBackground(roundRect(
-                    active ? COL_CYAN : COL_CARD_ALT,
-                    active ? COL_CYAN : 0x44A2B1C4,
-                    1f, 8, 8, 8, 8));
+    private void styleItemsSubTabs() {
+        ModMenuBridge.Category[] cats = ModMenuBridge.Category.values();
+        for (int i = 0; i < cats.length; i++) {
+            boolean active = (cats[i] == currentCategory);
+            TextView tv = catButtons[i];
+            if (tv == null) continue;
+            tv.setTextColor(active ? COL_TEXT : COL_MUTED);
+            tv.setBackground(active
+                    ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1f, 6, 6, 6, 6)
+                    : roundRect(0x00000000, 0x00000000, 0, 6, 6, 6, 6));
         }
-    }
-
-    private void styleFilterButtons() {
-        if (filterAllBtn == null || filterHaveBtn == null) return;
-        filterAllBtn.setTextColor(!onlyOwned ? 0xFF0E131D : COL_TEXT);
-        filterAllBtn.setBackground(roundRect(!onlyOwned ? COL_GOLD : COL_CARD_ALT, COL_BORDER, 1f, 8, 8, 8, 8));
-        filterHaveBtn.setTextColor(onlyOwned ? 0xFF0E131D : COL_TEXT);
-        filterHaveBtn.setBackground(roundRect(onlyOwned ? COL_GOLD : COL_CARD_ALT, COL_BORDER, 1f, 8, 8, 8, 8));
+        if (haveFilterBtn != null) {
+            haveFilterBtn.setTextColor(onlyOwned ? COL_TEXT : COL_MUTED);
+            haveFilterBtn.setBackground(onlyOwned
+                    ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1f, 5, 5, 5, 5)
+                    : roundRect(COL_CARD, COL_BORDER_DIM, 0.8f, 5, 5, 5, 5));
+        }
+        if (allFilterBtn != null) {
+            allFilterBtn.setTextColor(!onlyOwned ? COL_TEXT : COL_MUTED);
+            allFilterBtn.setBackground(!onlyOwned
+                    ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1f, 5, 5, 5, 5)
+                    : roundRect(COL_CARD, COL_BORDER_DIM, 0.8f, 5, 5, 5, 5));
+        }
     }
 
     private void renderItemsGrid() {
         if (itemsGrid == null) return;
         itemsGrid.removeAllViews();
-
-        if (slotCountView != null) {
-            int used = 0;
-            int cap = currentCategory.defaultSlotCap;
-            if (lastSnapshot != null && lastSnapshot.ready) {
-                Integer u = lastSnapshot.usedSlots.get(currentCategory);
-                Integer c = lastSnapshot.maxSlots.get(currentCategory);
-                if (u != null) used = u;
-                if (c != null && c > 0) cap = c;
-            }
-            slotCountView.setText(currentCategory.label + " Pouch: " + used + " / " + cap
-                    + (onlyOwned ? " (Owned)" : " (All)"));
-        }
-
         List<ModMenuBridge.ItemEntry> items = bridge.itemsFor(currentCategory, onlyOwned, lastSnapshot);
         if (items.isEmpty()) {
             selectedItem = null;
             TextView empty = new TextView(activity);
-            empty.setText(onlyOwned
-                    ? "No owned items detected in this pouch."
-                    : "No catalog items listed in this category.");
+            empty.setText(onlyOwned ? "No owned items in this category" : "No items");
             empty.setTextColor(COL_MUTED);
-            empty.setTextSize(12.5f);
-            empty.setPadding(px(10), px(16), px(10), px(16));
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            empty.setPadding(px(12), px(24), px(12), px(12));
             itemsGrid.addView(empty);
             return;
         }
-
-        boolean foundSelected = false;
-        for (ModMenuBridge.ItemEntry item : items) {
-            if (selectedItem != null && item.actorId.equals(selectedItem.actorId)) {
-                selectedItem = item;
-                foundSelected = true;
-                break;
+        boolean keepSelected = false;
+        if (selectedItem != null) {
+            for (ModMenuBridge.ItemEntry e : items) {
+                if (e.actorId.equals(selectedItem.actorId)) {
+                    selectedItem = e;
+                    keepSelected = true;
+                    break;
+                }
             }
         }
-        if (!foundSelected) {
-            selectedItem = items.get(0);
-        }
+        if (!keepSelected) selectedItem = items.get(0);
 
-        for (ModMenuBridge.ItemEntry item : items) {
-            boolean isSel = selectedItem != null && item.actorId.equals(selectedItem.actorId);
-            LinearLayout tile = new LinearLayout(activity);
-            tile.setOrientation(LinearLayout.VERTICAL);
-            tile.setGravity(Gravity.CENTER_HORIZONTAL);
-            tile.setPadding(px(6), px(6), px(6), px(6));
-            tile.setBackground(roundRect(
-                    isSel ? 0xCC243652 : COL_CARD_ALT,
-                    isSel ? COL_CYAN : 0x33A2B1C4,
-                    isSel ? 1.5f : 1f, 8, 8, 8, 8));
+        for (final ModMenuBridge.ItemEntry item : items) {
+            boolean isSel = selectedItem != null && selectedItem.actorId.equals(item.actorId);
+            LinearLayout cell = new LinearLayout(activity);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.setPadding(px(5), px(6), px(5), px(5));
+            cell.setClickable(true);
+            cell.setBackground(isSel
+                    ? roundRect(0x36A7BA68, COL_BORDER_GLOW, 1.4f, 6, 6, 6, 6)
+                    : roundRect(0x30101712, COL_BORDER_DIM, 0.7f, 6, 6, 6, 6));
 
             ImageView iv = new ImageView(activity);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             String label = bridge.resolveItemName(item);
             Bitmap bmp = bridge.itemIcon(item.actorId);
-            if (bmp != null) {
-                iv.setImageBitmap(bmp);
-            } else {
-                iv.setImageDrawable(new ItemFallbackDrawable(label, item.category));
-            }
-            tile.addView(iv, new LinearLayout.LayoutParams(px(36), px(36)));
+            if (bmp != null) iv.setImageBitmap(bmp);
+            else iv.setImageDrawable(new ItemFallbackDrawable(label, item.category));
+            cell.addView(iv, new LinearLayout.LayoutParams(px(36), px(36)));
 
-            TextView tv = new TextView(activity);
-            tv.setText(label);
-            tv.setTextColor(isSel ? COL_CYAN : COL_TEXT);
-            tv.setTextSize(10.5f);
-            tv.setMaxLines(2);
-            tv.setEllipsize(TextUtils.TruncateAt.END);
-            tv.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
+            TextView nameTv = new TextView(activity);
+            nameTv.setText(label);
+            nameTv.setTextColor(isSel ? COL_GOLD : COL_TEXT);
+            nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+            nameTv.setGravity(Gravity.CENTER);
+            nameTv.setMaxLines(2);
+            nameTv.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            nameLp.topMargin = px(4);
-            tile.addView(tv, nameLp);
+            nlp.topMargin = px(3);
+            cell.addView(nameTv, nlp);
 
             ModMenuBridge.OwnedInfo owned = lastSnapshot != null ? lastSnapshot.ownedByActor.get(item.actorId) : null;
             if (owned != null && owned.totalCount > 0) {
-                TextView badge = new TextView(activity);
-                badge.setText("x" + owned.totalCount);
-                badge.setTextColor(COL_GOLD);
-                badge.setTextSize(9.5f);
-                badge.setTypeface(Typeface.DEFAULT_BOLD);
-                tile.addView(badge);
+                TextView qty = new TextView(activity);
+                qty.setText(item.category.stackable ? "x" + owned.totalCount : owned.slotsUsed + " owned");
+                qty.setTextColor(COL_TEAL);
+                qty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+                qty.setTypeface(Typeface.DEFAULT_BOLD);
+                cell.addView(qty);
             }
 
-            tile.setOnClickListener(v -> {
+            cell.setOnClickListener(v -> {
                 selectedItem = item;
-                if (detailStatusView != null) detailStatusView.setVisibility(View.GONE);
                 renderItemsGrid();
                 renderItemDetail();
             });
 
             GridLayout.LayoutParams glp = new GridLayout.LayoutParams();
             glp.width = 0;
-            glp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
             glp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
             glp.setMargins(px(3), px(3), px(3), px(3));
-            itemsGrid.addView(tile, glp);
+            itemsGrid.addView(cell, glp);
         }
     }
 
     private void renderItemDetail() {
-        if (detailNameView == null) return;
+        if (detailTitle == null) return;
         if (selectedItem == null) {
-            detailIconView.setImageDrawable(null);
-            detailNameView.setText("Select an item");
-            detailNoteView.setText("");
-            detailOwnedView.setText("");
-            detailAddBtn.setEnabled(false);
-            detailAddBtn.setAlpha(0.5f);
+            detailTitle.setText("No item selected");
+            detailOwned.setText("");
+            detailIcon.setImageDrawable(null);
+            detailAddBtn.setText("Add");
             return;
         }
         String label = bridge.resolveItemName(selectedItem);
-        Bitmap bmp = bridge.itemIcon(selectedItem.actorId);
-        if (bmp != null) {
-            detailIconView.setImageBitmap(bmp);
-        } else {
-            detailIconView.setImageDrawable(new ItemFallbackDrawable(label, selectedItem.category));
-        }
-        detailNameView.setText(label);
-        detailNoteView.setText(selectedItem.note != null && !selectedItem.note.isEmpty()
-                ? selectedItem.note
-                : selectedItem.actorId);
-
+        detailTitle.setText(label);
         ModMenuBridge.OwnedInfo owned = lastSnapshot != null ? lastSnapshot.ownedByActor.get(selectedItem.actorId) : null;
         if (owned == null || owned.totalCount <= 0) {
-            detailOwnedView.setText("You have none");
-            detailOwnedView.setTextColor(COL_MUTED);
+            detailOwned.setText("You have none");
+        } else if (selectedItem.category.stackable) {
+            detailOwned.setText("Owned: x" + owned.totalCount);
         } else {
-            StringBuilder sb = new StringBuilder();
-            sb.append("Owned: ").append(owned.totalCount);
-            if (owned.equipped) sb.append(" (Equipped)");
-            if (owned.bestDurability > 0) sb.append("  |  Durability ").append(owned.bestDurability);
-            detailOwnedView.setText(sb.toString());
-            detailOwnedView.setTextColor(COL_CYAN);
+            detailOwned.setText("Owned: " + owned.slotsUsed + " in pouch");
         }
-        detailAddBtn.setText(selectedItem.defaultAdd > 1 ? "Add +" + selectedItem.defaultAdd : "Add");
-        detailAddBtn.setEnabled(true);
-        detailAddBtn.setAlpha(1.0f);
-    }
-
-    private void onAddSelectedItem() {
-        if (selectedItem == null) return;
-        final ModMenuBridge.ItemEntry item = selectedItem;
-        final ModMenuBridge.SnapshotState snap = lastSnapshot;
-        if (snap != null && snap.ready && !item.category.stackable) {
-            Integer used = snap.usedSlots.get(item.category);
-            Integer cap = snap.maxSlots.get(item.category);
-            if (used != null && cap != null && cap > 0 && used >= cap) {
-                if (detailStatusView != null) {
-                    detailStatusView.setText("That pouch has no free slot");
-                    detailStatusView.setVisibility(View.VISIBLE);
-                }
-                showBanner("That pouch has no free slot", true);
-                return;
-            }
-        }
-        worker.execute(() -> {
-            ModMenuBridge.ActionResult res = bridge.addItem(item, snap);
-            ModMenuBridge.SnapshotState refreshed = bridge.refreshSnapshot();
-            main.post(() -> {
-                if (refreshed != null) lastSnapshot = refreshed;
-                if (detailStatusView != null) {
-                    detailStatusView.setText(res.message);
-                    detailStatusView.setTextColor(res.ok ? COL_CYAN : COL_WARN);
-                    detailStatusView.setVisibility(View.VISIBLE);
-                }
-                showBanner(res.message, !res.ok || res.stubbed);
-                if (currentTab == TopTab.ITEMS) {
-                    renderItemsGrid();
-                    renderItemDetail();
-                }
-            });
-        });
+        Bitmap bmp = bridge.itemIcon(selectedItem.actorId);
+        if (bmp != null) detailIcon.setImageBitmap(bmp);
+        else detailIcon.setImageDrawable(new ItemFallbackDrawable(label, selectedItem.category));
+        detailAddBtn.setText(selectedItem.defaultAdd > 1 ? "Add (+" + selectedItem.defaultAdd + ")" : "Add");
     }
 
     // -------------------------------------------------------------------------
-    // Tab 3: Player (Locks & Extra Tweaks)
+    // Tab 3: Player (Locks + Extra Tweaks)
     // -------------------------------------------------------------------------
 
-    private View buildPlayerTab() {
+    private View buildPlayerView() {
         ScrollView scroll = new ScrollView(activity);
-        LinearLayout content = new LinearLayout(activity);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(0, 0, px(4), 0);
+        scroll.setFillViewport(true);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(px(4), px(2), px(4), px(8));
 
         final ModMenuBridge.LocksState locks = bridge.currentLocks();
         final ModMenuBridge.TweaksState tweaks = bridge.currentTweaks();
 
-        content.addView(makeSectionTitle("LOCKS (PERSISTENT WHILE ACTIVE)"));
+        body.addView(makeSectionTitle("Locks"));
 
-        content.addView(makeToggleRow(
+        body.addView(makeToggleRow(
                 "Health lock",
-                "Hearts refill to full several times a second.",
-                bridge.isHookVerified("health_lock"),
+                "Hearts refill to full several times a second. One huge hit can still defeat Link.",
                 locks.healthLock,
+                bridge.isHookVerified("health_lock"),
                 checked -> {
                     locks.healthLock = checked;
                     runBridgeAction(() -> bridge.applyLocks(locks));
                 }));
 
-        content.addView(makeToggleRow(
+        body.addView(makeToggleRow(
                 "No gloom damage",
-                "Gloom no longer breaks hearts.",
-                bridge.isHookVerified("no_gloom_damage"),
+                "Gloom no longer breaks hearts. Hearts already lost need the health lock or food.",
                 locks.noGloomDamage,
+                bridge.isHookVerified("no_gloom"),
                 checked -> {
                     locks.noGloomDamage = checked;
                     runBridgeAction(() -> bridge.applyLocks(locks));
                 }));
 
-        content.addView(makeToggleRow(
+        body.addView(makeToggleRow(
                 "Infinite stamina",
-                "Stamina wheel refills to full several times a second.",
-                bridge.isHookVerified("infinite_stamina"),
+                "The stamina wheel refills to full several times a second. (Needs 1.4.3 offset)",
                 locks.infiniteStamina,
+                bridge.isHookVerified("stamina_lock"),
                 checked -> {
                     locks.infiniteStamina = checked;
                     runBridgeAction(() -> bridge.applyLocks(locks));
                 }));
 
-        content.addView(makeToggleRow(
+        body.addView(makeToggleRow(
                 "Infinite Zonai battery",
-                "Zonai battery refills to full several times a second once unlocked.",
-                bridge.isHookVerified("battery"),
+                "The Zonai battery refills to full several times a second, once Link has one.",
                 locks.infiniteZonaiBattery,
+                bridge.isHookVerified("battery_lock"),
                 checked -> {
                     locks.infiniteZonaiBattery = checked;
                     runBridgeAction(() -> bridge.applyLocks(locks));
                 }));
 
-        content.addView(makeToggleRow(
+        body.addView(makeToggleRow(
                 "Unbreakable weapons",
-                "Held weapon, bow, and shield stay at full durability.",
-                bridge.isHookVerified("unbreakable_weapons"),
+                "The weapon, bow and shield durability stays full in pouch. Fused parts and huge blows still check actor.",
                 locks.unbreakableWeapons,
+                bridge.isHookVerified("unbreakable_weapons"),
                 checked -> {
                     locks.unbreakableWeapons = checked;
                     runBridgeAction(() -> bridge.applyLocks(locks));
                 }));
 
-        content.addView(makeToggleRow(
+        body.addView(makeToggleRow(
                 "Infinite Zonai device durability",
-                "Deployed Zonai wings, wheels, and devices do not expire early.",
-                bridge.isHookVerified("zonai_durability"),
+                "Keeps spawned wings and Zonai devices from expiring prematurely. (Needs 1.4.3 offset)",
                 locks.infiniteZonaiDurability,
+                bridge.isHookVerified("zonai_device_durability"),
                 checked -> {
                     locks.infiniteZonaiDurability = checked;
                     runBridgeAction(() -> bridge.applyLocks(locks));
                 }));
 
         LinearLayout tweaksHeader = new LinearLayout(activity);
-        tweaksHeader.setPadding(0, px(10), 0, 0);
-        tweaksHeader.addView(makeSectionTitle("EXTRA TWEAKS"));
-        content.addView(tweaksHeader);
+        tweaksHeader.setOrientation(LinearLayout.HORIZONTAL);
+        tweaksHeader.setGravity(Gravity.CENTER_VERTICAL);
+        tweaksHeader.setPadding(0, px(12), 0, px(4));
+        tweaksHeader.addView(makeSectionTitle("Extra Tweaks"));
+        TextView verTag = makeHookBadge(bridge.isHookVerified("damage_multiplier"));
+        LinearLayout.LayoutParams tagLp = marginLp(px(8), 0, 0, px(5));
+        tweaksHeader.addView(verTag, tagLp);
+        body.addView(tweaksHeader);
 
-        // Damage Multiplier mutually exclusive selector
+        // Damage Multiplier Selector (mutually exclusive)
         LinearLayout dmgCard = new LinearLayout(activity);
         dmgCard.setOrientation(LinearLayout.VERTICAL);
-        dmgCard.setBackground(roundRect(COL_CARD_BG, COL_BORDER, 1f, 10, 10, 10, 10));
-        dmgCard.setPadding(px(12), px(10), px(12), px(10));
-        LinearLayout.LayoutParams dmgLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dmgLp.bottomMargin = px(8);
+        dmgCard.setBackground(roundRect(COL_CARD, COL_BORDER_DIM, 0.8f, 6, 6, 6, 6));
+        dmgCard.setPadding(px(12), px(8), px(12), px(10));
 
-        LinearLayout dmgTitleRow = new LinearLayout(activity);
-        dmgTitleRow.setOrientation(LinearLayout.HORIZONTAL);
         TextView dmgTitle = new TextView(activity);
         dmgTitle.setText("Damage Multiplier");
         dmgTitle.setTextColor(COL_TEXT);
-        dmgTitle.setTextSize(13.5f);
+        dmgTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         dmgTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        dmgTitleRow.addView(dmgTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        dmgTitleRow.addView(makeHookBadge(bridge.isHookVerified("damage_multiplier")));
-        dmgCard.addView(dmgTitleRow);
+        dmgCard.addView(dmgTitle);
+
+        TextView dmgSub = new TextView(activity);
+        dmgSub.setText("Scales Link's attack damage (1.4.2 cheats need 1.4.3 verified hook).");
+        dmgSub.setTextColor(COL_MUTED);
+        dmgSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        dmgSub.setPadding(0, px(1), 0, px(6));
+        dmgCard.addView(dmgSub);
 
         LinearLayout dmgRow = new LinearLayout(activity);
         dmgRow.setOrientation(LinearLayout.HORIZONTAL);
-        dmgRow.setPadding(0, px(8), 0, 0);
         String[] dmgLabels = {"1x (Default)", "2x", "5x", "10x", "30x"};
-        for (int i = 0; i < DMG_VALUES.length; i++) {
-            final int val = DMG_VALUES[i];
+        for (int i = 0; i < dmgMultValues.length; i++) {
+            final int mult = dmgMultValues[i];
             TextView pill = new TextView(activity);
             pill.setText(dmgLabels[i]);
-            pill.setTextSize(11.5f);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             pill.setTypeface(Typeface.DEFAULT_BOLD);
             pill.setGravity(Gravity.CENTER);
-            pill.setPadding(px(10), px(7), px(10), px(7));
+            pill.setPadding(px(10), px(6), px(10), px(6));
+            pill.setClickable(true);
             pill.setOnClickListener(v -> {
-                tweaks.damageMultiplier = val;
-                styleDamagePills(val);
+                tweaks.damageMultiplier = mult;
+                styleDmgPills(tweaks.damageMultiplier);
                 runBridgeAction(() -> bridge.applyTweaks(tweaks));
             });
             dmgButtons[i] = pill;
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i < DMG_VALUES.length - 1) plp.rightMargin = px(6);
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, i == 0 ? 1.4f : 1f);
+            plp.setMargins(i == 0 ? 0 : px(4), 0, 0, 0);
             dmgRow.addView(pill, plp);
         }
-        styleDamagePills(tweaks.damageMultiplier);
+        styleDmgPills(tweaks.damageMultiplier);
         dmgCard.addView(dmgRow);
-        content.addView(dmgCard, dmgLp);
+        LinearLayout.LayoutParams dmgCardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dmgCardLp.bottomMargin = px(6);
+        body.addView(dmgCard, dmgCardLp);
 
-        content.addView(makeToggleRow(
+        body.addView(makeToggleRow(
                 "2x Swimming Speed",
-                "Doubles swimming traversal speed across water.",
-                bridge.isHookVerified("swim_speed_2x"),
+                "Doubles Link's swimming speed in water. (Needs 1.4.3 offset)",
                 tweaks.swimSpeed2x,
+                bridge.isHookVerified("swim_speed_2x"),
                 checked -> {
                     tweaks.swimSpeed2x = checked;
                     runBridgeAction(() -> bridge.applyTweaks(tweaks));
                 }));
 
-        content.addView(makeToggleRow(
+        body.addView(makeToggleRow(
                 "High Jump",
-                "Increases jump impulse height.",
-                bridge.isHookVerified("high_jump"),
+                "Increases vertical jump height cleanly while keeping fall control. (Needs 1.4.3 offset)",
                 tweaks.highJump,
+                bridge.isHookVerified("high_jump"),
                 checked -> {
                     tweaks.highJump = checked;
                     runBridgeAction(() -> bridge.applyTweaks(tweaks));
                 }));
 
-        content.addView(makeToggleRow(
+        body.addView(makeToggleRow(
                 "Faster Gliding",
-                "Increases paraglider horizontal flight speed.",
-                bridge.isHookVerified("fast_glide"),
+                "Boosts paraglider forward cruise velocity. (Needs 1.4.3 offset)",
                 tweaks.fastGlide,
+                bridge.isHookVerified("fast_glide"),
                 checked -> {
                     tweaks.fastGlide = checked;
                     runBridgeAction(() -> bridge.applyTweaks(tweaks));
                 }));
 
-        // Read-only info card for All Map & Teleport Locations
-        LinearLayout noteCard = new LinearLayout(activity);
-        noteCard.setOrientation(LinearLayout.VERTICAL);
-        noteCard.setBackground(roundRect(0x99121B2B, 0x55A2B1C4, 1f, 10, 10, 10, 10));
-        noteCard.setPadding(px(12), px(10), px(12), px(10));
-        TextView noteTitle = new TextView(activity);
-        noteTitle.setText("All Map & Teleport Locations (Save-Based)");
-        noteTitle.setTextColor(COL_GOLD);
-        noteTitle.setTextSize(12.5f);
-        noteTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        noteCard.addView(noteTitle);
-
+        // Read-only Map & Teleport Locations Note
+        LinearLayout noteBox = new LinearLayout(activity);
+        noteBox.setOrientation(LinearLayout.VERTICAL);
+        noteBox.setBackground(roundRect(0x40101712, COL_BORDER_DIM, 0.8f, 6, 6, 6, 6));
+        noteBox.setPadding(px(12), px(8), px(12), px(8));
+        TextView noteHead = new TextView(activity);
+        noteHead.setText("All Map & Teleport Locations");
+        noteHead.setTextColor(COL_GOLD);
+        noteHead.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        noteHead.setTypeface(Typeface.DEFAULT_BOLD);
         TextView noteBody = new TextView(activity);
         noteBody.setText(bridge.mapTeleportNote());
         noteBody.setTextColor(COL_MUTED);
-        noteBody.setTextSize(11.5f);
-        LinearLayout.LayoutParams nbLp = new LinearLayout.LayoutParams(
+        noteBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        noteBody.setPadding(0, px(2), 0, 0);
+        noteBox.addView(noteHead);
+        noteBox.addView(noteBody);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        nbLp.topMargin = px(4);
-        noteCard.addView(noteBody, nbLp);
-        content.addView(noteCard, marginLp(0, px(4), 0, px(6)));
+        nlp.topMargin = px(4);
+        body.addView(noteBox, nlp);
 
-        scroll.addView(content);
+        scroll.addView(body);
         return scroll;
     }
 
-    private void styleDamagePills(int activeMultiplier) {
-        for (int i = 0; i < dmgButtons.length; i++) {
+    private void styleDmgPills(int activeMult) {
+        for (int i = 0; i < dmgMultValues.length; i++) {
             TextView tv = dmgButtons[i];
             if (tv == null) continue;
-            boolean active = DMG_VALUES[i] == activeMultiplier;
-            tv.setTextColor(active ? 0xFF0E131D : COL_TEXT);
-            tv.setBackground(roundRect(
-                    active ? COL_CYAN : COL_CARD_ALT,
-                    active ? COL_CYAN : 0x44A2B1C4,
-                    1f, 8, 8, 8, 8));
+            boolean on = (dmgMultValues[i] == activeMult);
+            tv.setTextColor(on ? COL_TEXT : COL_MUTED);
+            tv.setBackground(on
+                    ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.1f, 6, 6, 6, 6)
+                    : roundRect(0x440D130F, COL_BORDER_DIM, 0.8f, 6, 6, 6, 6));
         }
     }
 
-    private interface ToggleCallback {
-        void onChanged(boolean checked);
+    private interface ToggleListener {
+        void onToggle(boolean checked);
     }
 
-    private View makeToggleRow(String title, String subtitle, boolean verified, boolean initial, ToggleCallback cb) {
+    private View makeToggleRow(String title, String desc, boolean initial, boolean verified, ToggleListener listener) {
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackground(roundRect(COL_CARD_BG, COL_BORDER, 1f, 10, 10, 10, 10));
-        row.setPadding(px(12), px(9), px(12), px(9));
+        row.setBackground(roundRect(0x28101712, COL_BORDER_DIM, 0.6f, 6, 6, 6, 6));
+        row.setPadding(px(10), px(7), px(10), px(7));
         row.setClickable(true);
+        row.setFocusable(false);
 
-        LinearLayout texts = new LinearLayout(activity);
-        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout textCol = new LinearLayout(activity);
+        textCol.setOrientation(LinearLayout.VERTICAL);
 
         LinearLayout titleLine = new LinearLayout(activity);
         titleLine.setOrientation(LinearLayout.HORIZONTAL);
         titleLine.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView titleTv = new TextView(activity);
-        titleTv.setText(title);
-        titleTv.setTextColor(COL_TEXT);
-        titleTv.setTextSize(13.5f);
-        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        titleLine.addView(titleTv);
-
+        TextView tvTitle = new TextView(activity);
+        tvTitle.setText(title);
+        tvTitle.setTextColor(COL_TEXT);
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        titleLine.addView(tvTitle);
         titleLine.addView(makeHookBadge(verified), marginLp(px(8), 0, 0, 0));
-        texts.addView(titleLine);
 
-        TextView subTv = new TextView(activity);
-        subTv.setText(subtitle);
-        subTv.setTextColor(COL_MUTED);
-        subTv.setTextSize(11.5f);
-        texts.addView(subTv, marginLp(0, px(2), 0, 0));
+        TextView tvDesc = new TextView(activity);
+        tvDesc.setText(desc);
+        tvDesc.setTextColor(COL_MUTED);
+        tvDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        tvDesc.setPadding(0, px(1), px(8), 0);
 
-        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        textCol.addView(titleLine);
+        textCol.addView(tvDesc);
+        row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // Right-side "On/Off" label + real sliding capsule switch matching screenshot 3
+        LinearLayout switchWrap = new LinearLayout(activity);
+        switchWrap.setOrientation(LinearLayout.HORIZONTAL);
+        switchWrap.setGravity(Gravity.CENTER_VERTICAL);
+
+        final View onDot = new View(activity);
+        final TextView stateLabel = new TextView(activity);
+        stateLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        stateLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        stateLabel.setPadding(px(5), 0, px(8), 0);
+
+        final FrameLayout track = new FrameLayout(activity);
+        final View thumb = new View(activity);
+        FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(px(14), px(14));
+        thumbLp.gravity = Gravity.CENTER_VERTICAL;
+        track.addView(thumb, thumbLp);
+
+        switchWrap.addView(onDot, new LinearLayout.LayoutParams(px(5), px(5)));
+        switchWrap.addView(stateLabel);
+        switchWrap.addView(track, new LinearLayout.LayoutParams(px(34), px(18)));
+        row.addView(switchWrap);
 
         final boolean[] state = {initial};
-        final TextView pill = new TextView(activity);
-        pill.setTextSize(12f);
-        pill.setTypeface(Typeface.DEFAULT_BOLD);
-        pill.setGravity(Gravity.CENTER);
-        pill.setMinWidth(px(58));
-        pill.setPadding(px(14), px(7), px(14), px(7));
-        styleTogglePill(pill, state[0]);
-
-        View.OnClickListener toggleClick = v -> {
+        styleSlideSwitch(onDot, stateLabel, track, thumb, state[0]);
+        row.setOnClickListener(v -> {
             state[0] = !state[0];
-            styleTogglePill(pill, state[0]);
-            cb.onChanged(state[0]);
-        };
-        row.setOnClickListener(toggleClick);
-        pill.setOnClickListener(toggleClick);
-        row.addView(pill, marginLp(px(10), 0, 0, 0));
+            styleSlideSwitch(onDot, stateLabel, track, thumb, state[0]);
+            listener.onToggle(state[0]);
+        });
 
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.bottomMargin = px(7);
-        row.setLayoutParams(rlp);
+        lp.bottomMargin = px(5);
+        row.setLayoutParams(lp);
         return row;
     }
 
-    private void styleTogglePill(TextView pill, boolean on) {
-        if (on) {
-            pill.setText("ON");
-            pill.setTextColor(0xFF0E131D);
-            pill.setBackground(roundRect(COL_CYAN, COL_CYAN, 1.2f, 10, 10, 10, 10));
-        } else {
-            pill.setText("OFF");
-            pill.setTextColor(COL_MUTED);
-            pill.setBackground(roundRect(COL_CARD_ALT, 0x66A2B1C4, 1.2f, 10, 10, 10, 10));
-        }
+    private void styleSlideSwitch(View onDot, TextView stateLabel, FrameLayout track, View thumb, boolean on) {
+        onDot.setVisibility(on ? View.VISIBLE : View.INVISIBLE);
+        onDot.setBackground(roundRect(COL_TEAL, 0, 0, 3, 3, 3, 3));
+        stateLabel.setText(on ? "On" : "Off");
+        stateLabel.setTextColor(on ? COL_TEXT : COL_MUTED);
+        track.setBackground(roundRect(
+                on ? 0xFF7D8E52 : 0x661E2420,
+                on ? COL_GOLD : COL_BORDER,
+                1f, 9, 9, 9, 9));
+        thumb.setBackground(roundRect(on ? 0xFFF2F5C8 : 0xFF9AA396, 0, 0, 7, 7, 7, 7));
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) thumb.getLayoutParams();
+        lp.leftMargin = on ? px(17) : px(2);
+        thumb.setLayoutParams(lp);
     }
 
     private TextView makeHookBadge(boolean verified) {
         TextView badge = new TextView(activity);
-        badge.setText(verified ? "1.4.3 Live" : "1.4.3 Stub");
-        badge.setTextColor(verified ? COL_CYAN : COL_WARN);
-        badge.setTextSize(9.5f);
+        badge.setText(verified ? "1.4.3 Live" : "Needs 1.4.3");
+        badge.setTextColor(verified ? COL_TEAL : COL_WARN);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
         badge.setTypeface(Typeface.DEFAULT_BOLD);
-        badge.setPadding(px(6), px(2), px(6), px(2));
+        badge.setPadding(px(6), px(1), px(6), px(1));
         badge.setBackground(roundRect(
-                verified ? 0x3366E2C8 : 0x33FFB454,
-                verified ? 0x8866E2C8 : 0x88FFB454,
-                1f, 6, 6, 6, 6));
+                verified ? 0x2656E2C0 : 0x26FFB454,
+                verified ? 0x7756E2C0 : 0x77FFB454,
+                0.8f, 5, 5, 5, 5));
         return badge;
     }
 
@@ -1341,9 +1103,9 @@ public final class ModMenuOverlay {
         TextView tv = new TextView(activity);
         tv.setText(text);
         tv.setTextColor(COL_GOLD);
-        tv.setTextSize(11.5f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(px(2), 0, 0, px(6));
+        tv.setPadding(px(2), 0, 0, px(5));
         return tv;
     }
 
@@ -1390,15 +1152,11 @@ public final class ModMenuOverlay {
     }
 
     // -------------------------------------------------------------------------
-    // Helpers & Fallback Item Badge Drawable
+    // Helpers & Custom Vector Drawables
     // -------------------------------------------------------------------------
 
     private int px(float d) {
         return Math.round(d * dp);
-    }
-
-    private static float clamp(float v, float lo, float hi) {
-        return Math.max(lo, Math.min(hi, v));
     }
 
     private static LinearLayout.LayoutParams marginLp(int l, int t, int r, int b) {
@@ -1423,6 +1181,123 @@ public final class ModMenuOverlay {
         return gd;
     }
 
+    /** Crisp emerald Rupee crystal vector drawable for the Rupees tab. */
+    private static final class RupeeGemDrawable extends Drawable {
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint facet = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        RupeeGemDrawable() {
+            fill.setColor(0xFF1CC94D);
+            facet.setColor(0xFF69F08D);
+            edge.setStyle(Paint.Style.STROKE);
+            edge.setColor(0xFFD9FFC8);
+        }
+
+        @Override public void draw(Canvas c) {
+            android.graphics.Rect b = getBounds();
+            float cx = b.exactCenterX(), cy = b.exactCenterY();
+            float w = b.width() * 0.28f, h = b.height() * 0.44f, s = h * 0.45f;
+            Path outer = new Path();
+            outer.moveTo(cx, cy - h);
+            outer.lineTo(cx + w, cy - s);
+            outer.lineTo(cx + w, cy + s);
+            outer.lineTo(cx, cy + h);
+            outer.lineTo(cx - w, cy + s);
+            outer.lineTo(cx - w, cy - s);
+            outer.close();
+            c.drawPath(outer, fill);
+
+            Path inner = new Path();
+            inner.moveTo(cx, cy - h * 0.52f);
+            inner.lineTo(cx + w * 0.46f, cy - s * 0.52f);
+            inner.lineTo(cx + w * 0.46f, cy + s * 0.52f);
+            inner.lineTo(cx, cy + h * 0.52f);
+            inner.lineTo(cx - w * 0.46f, cy + s * 0.52f);
+            inner.lineTo(cx - w * 0.46f, cy - s * 0.52f);
+            inner.close();
+            c.drawPath(inner, facet);
+
+            edge.setStrokeWidth(Math.max(1.5f, b.width() * 0.04f));
+            c.drawPath(outer, edge);
+        }
+
+        @Override public void setAlpha(int alpha) { fill.setAlpha(alpha); facet.setAlpha(alpha); edge.setAlpha(alpha); }
+        @Override public void setColorFilter(ColorFilter cf) { fill.setColorFilter(cf); facet.setColorFilter(cf); edge.setColorFilter(cf); }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    /** Small vector icons for the 3 top tabs (Rupee, Bag/Items, Heart/Player). */
+    private static final class TabIconDrawable extends Drawable {
+        private final int kind;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        TabIconDrawable(int kind, int color) {
+            this.kind = kind;
+            p.setColor(color);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        @Override public void draw(Canvas c) {
+            android.graphics.Rect b = getBounds();
+            float cx = b.exactCenterX(), cy = b.exactCenterY();
+            float r = Math.min(b.width(), b.height()) * 0.38f;
+            p.setStrokeWidth(Math.max(1.4f, r * 0.24f));
+            Path path = new Path();
+            if (kind == 0) {
+                path.moveTo(cx, cy - r);
+                path.lineTo(cx + r * 0.65f, cy - r * 0.45f);
+                path.lineTo(cx + r * 0.65f, cy + r * 0.45f);
+                path.lineTo(cx, cy + r);
+                path.lineTo(cx - r * 0.65f, cy + r * 0.45f);
+                path.lineTo(cx - r * 0.65f, cy - r * 0.45f);
+                path.close();
+            } else if (kind == 1) {
+                path.addRect(cx - r * 0.72f, cy - r * 0.45f, cx + r * 0.72f, cy + r * 0.85f, Path.Direction.CW);
+                path.moveTo(cx - r * 0.35f, cy - r * 0.45f);
+                path.lineTo(cx - r * 0.25f, cy - r * 0.88f);
+                path.lineTo(cx + r * 0.25f, cy - r * 0.88f);
+                path.lineTo(cx + r * 0.35f, cy - r * 0.45f);
+            } else {
+                path.moveTo(cx, cy + r * 0.85f);
+                path.cubicTo(cx - r * 1.15f, cy + r * 0.05f, cx - r * 0.95f, cy - r * 0.95f, cx, cy - r * 0.32f);
+                path.cubicTo(cx + r * 0.95f, cy - r * 0.95f, cx + r * 1.15f, cy + r * 0.05f, cx, cy + r * 0.85f);
+            }
+            c.drawPath(path, p);
+        }
+
+        @Override public void setAlpha(int alpha) { p.setAlpha(alpha); }
+        @Override public void setColorFilter(ColorFilter cf) { p.setColorFilter(cf); }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    private static final class DiamondPipDrawable extends Drawable {
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        DiamondPipDrawable(int color) {
+            p.setColor(color);
+        }
+
+        @Override public void draw(Canvas c) {
+            android.graphics.Rect b = getBounds();
+            float cx = b.exactCenterX(), cy = b.exactCenterY();
+            float r = Math.min(b.width(), b.height()) * 0.48f;
+            Path path = new Path();
+            path.moveTo(cx, cy - r);
+            path.lineTo(cx + r, cy);
+            path.lineTo(cx, cy + r);
+            path.lineTo(cx - r, cy);
+            path.close();
+            c.drawPath(path, p);
+        }
+
+        @Override public void setAlpha(int alpha) { p.setAlpha(alpha); }
+        @Override public void setColorFilter(ColorFilter cf) { p.setColorFilter(cf); }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
     private static final class ItemFallbackDrawable extends Drawable {
         private final String glyph;
         private final int accent;
@@ -1440,9 +1315,9 @@ public final class ModMenuOverlay {
                 case ARROWS: this.accent = 0xFFFFD166; break;
                 case MATERIALS: this.accent = 0xFFE0A3FF; break;
                 case ZONAI:
-                default: this.accent = 0xFF66E2C8; break;
+                default: this.accent = 0xFF56E2C0; break;
             }
-            bgPaint.setColor(0xFF1A2538);
+            bgPaint.setColor(0x55121B15);
             strokePaint.setStyle(Paint.Style.STROKE);
             strokePaint.setColor(accent);
             textPaint.setColor(accent);

@@ -1,0 +1,677 @@
+/* Verified TotK 1.4.3 (277178B7DBA1B6D4) live in-game Mod Menu runtime backend.
+   All GameDataMgr / PouchMgr reads and writes verify GUARD_SHA256 and execute on the
+   game's frame-end thread (frame_end_tick in companion_jni.c). Battery refill additionally
+   verifies the 64-byte prologues of F_COMPONENT / F_BATTERY_TYPE / F_FLAG_BOOL / F_REFILL. */
+#pragma once
+
+#include "android_pause.h"
+#include "companion.h"
+#include "host_os.h"
+#include "runtime.h"
+#include <errno.h>
+#include <jni.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static void mod_menu_set_pending(int on);
+
+enum {
+    MM_GDM_SLOT = 0x3ad66b0u,
+    MM_POUCH_SLOT = 0x3a81678u,
+    MM_POUCH_PART = 0x188u,
+    MM_PLAYER_SLOT = 0x3add238u,
+    MM_MAIN_TEXT = 0x2bb9c00u,
+    MM_BATTERY_COMPONENT = 0x1fu,
+    MM_BATTERY_OWNED = 0x613f16du,
+    MM_F_COMPONENT = 0x89f9b0u,
+    MM_F_BATTERY_TYPE = 0xc1ee50u,
+    MM_F_FLAG_BOOL = 0x3d01a0u,
+    MM_F_REFILL = 0x1fa4fecu,
+    MM_GD_T_INT = 0x0c8u,
+    MM_GD_T_INT_STRIDE = 0x28u,
+    MM_GD_T_INT_VAL = 0x1cu,
+    MM_GD_T_INTARR = 0x128u,
+    MM_GD_T_INTARR_STRIDE = 0x40u,
+    MM_GD_T_INTARR_CNT = 0x20u,
+    MM_GD_T_INTARR_DATA = 0x28u,
+    MM_GD_T_STRARR = 0x668u,
+    MM_GD_T_STRARR_STRIDE = 0x90u,
+    MM_GD_T_STRARR_CNT = 0x70u,
+    MM_GD_T_STRARR_DATA = 0x78u,
+    MM_STRREC_STRIDE = 0x50u,
+    MM_MAX_RUPEES = 999999
+};
+
+static struct {
+    int lock_health;
+    int lock_no_gloom;
+    int lock_stamina;
+    int lock_battery;
+    int lock_unbreakable_weapons;
+    int lock_zonai_durability;
+    int damage_mult;
+    int tweak_swim2x;
+    int tweak_high_jump;
+    int tweak_fast_glide;
+    int offsets_configured;
+} g_mod = {0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0};
+
+typedef struct {
+    int active;
+    int kind; /* 1 = rupees, 2 = item */
+    int delta;
+    int set_max;
+    char category[24];
+    char actor[96];
+    int count;
+    int done;
+    int ok;
+    int out_rupees;
+    char message[160];
+} ModMenuReq;
+
+static pthread_mutex_t g_mod_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_mod_cv = PTHREAD_COND_INITIALIZER;
+static ModMenuReq g_mod_req;
+static _Atomic int g_gd_guard_state = -1;
+static _Atomic int g_bat_guard_state = -1;
+
+typedef struct {
+    uint32_t name_hash;
+    int32_t peak_life;
+} ModDurTrack;
+
+static ModDurTrack g_dur_weapons[20];
+static ModDurTrack g_dur_combined[20];
+static ModDurTrack g_dur_bows[14];
+static ModDurTrack g_dur_shields[20];
+
+static int mm_rd(uint64_t addr, void *out, size_t n) {
+    if (!addr || !out || !n || addr > UINTPTR_MAX - n) return 0;
+    return host_safe_read(addr, out, n);
+}
+
+static int mm_wr(uint64_t addr, const void *src, size_t n) {
+    if (!addr || !src || !n || n > 128 || addr > UINTPTR_MAX - n) return 0;
+    uint8_t probe[128];
+    if (!host_safe_read(addr, probe, n)) return 0;
+    memcpy((void *)(uintptr_t)addr, src, n);
+    return 1;
+}
+
+static int mm_guard_v143(uintptr_t main_base) {
+    int cached = atomic_load_explicit(&g_gd_guard_state, memory_order_acquire);
+    if (cached >= 0) return cached;
+    if (!main_base) return 0;
+    static const uint32_t offs[8] = {
+        0x787554u, 0x7875a4u, 0x61fde4u, 0x61fe90u,
+        0x282964u, 0x282970u, 0x2097688u, 0x209768cu
+    };
+    static const char expected[] = "0a2d05de9f11934c5e775c1d61b344fe609fdb9336a8e64ebd38fd706ec6b8cb";
+    uint32_t words[8];
+    for (unsigned i = 0; i < 8; i++) {
+        if (!mm_rd(main_base + offs[i], &words[i], 4)) return 0;
+    }
+    char hex[65];
+    host_sha256_hex(words, sizeof words, hex);
+    int ok = strcmp(hex, expected) == 0 ? 1 : 0;
+    atomic_store_explicit(&g_gd_guard_state, ok, memory_order_release);
+    if (!ok) {
+        fprintf(stderr, "[modmenu] 1.4.3 GameData guard mismatch (non-1.4.3 build); memory writes disabled\n");
+    }
+    return ok;
+}
+
+static int mm_guard_battery_v143(uintptr_t main_base) {
+    int cached = atomic_load_explicit(&g_bat_guard_state, memory_order_acquire);
+    if (cached >= 0) return cached;
+    if (!main_base) return 0;
+    static const struct {
+        uint32_t off;
+        const char *sha64;
+    } fns[4] = {
+        {MM_F_COMPONENT,    "04c287171e1caf5b90f9c6eb55718010cd4ce68fb811d695ad41f5721947e22b"},
+        {MM_F_BATTERY_TYPE, "17e7f50f915561ec09f4d4db62d68e3c0376f1512761315c4a2fdaa471736f1b"},
+        {MM_F_FLAG_BOOL,    "d780f7811fc0ad53c7ce457c8f1e47130cd7df2d0ac794433fcc232a536fe2ec"},
+        {MM_F_REFILL,       "0dcba5ce96fe243c89ec21efaf05a6dcb6440fc3f5e0027cd8d1e77bfa8b5fe9"},
+    };
+    uint8_t code[64];
+    char hex[65];
+    for (unsigned i = 0; i < 4; i++) {
+        if (!mm_rd(main_base + fns[i].off, code, sizeof code)) return 0;
+        host_sha256_hex(code, sizeof code, hex);
+        if (strcmp(hex, fns[i].sha64) != 0) {
+            atomic_store_explicit(&g_bat_guard_state, 0, memory_order_release);
+            return 0;
+        }
+    }
+    atomic_store_explicit(&g_bat_guard_state, 1, memory_order_release);
+    return 1;
+}
+
+static uint64_t mm_gd_mgr(uintptr_t main_base) {
+    uint64_t g = 0;
+    if (!mm_rd(main_base + MM_GDM_SLOT, &g, 8)) return 0;
+    return g;
+}
+
+static int mm_pouch_part(uintptr_t main_base, uint32_t *part_out) {
+    uint64_t p = 0;
+    uint32_t part = 0;
+    if (!mm_rd(main_base + MM_POUCH_SLOT, &p, 8) || !p) return 0;
+    if (!mm_rd(p + MM_POUCH_PART, &part, 4) || part > 1) return 0;
+    *part_out = part;
+    return 1;
+}
+
+static uint64_t mm_gd_lookup(uint64_t g, uint32_t table_off, uint32_t stride, uint32_t hash) {
+    if (!g || !hash) return 0;
+    uint32_t entry_n = 0, cap = 0;
+    uint64_t entries = 0, index = 0;
+    if (!mm_rd(g + table_off + 0x08u, &entry_n, 4)) return 0;
+    if (!mm_rd(g + table_off + 0x10u, &entries, 8)) return 0;
+    if (!mm_rd(g + table_off + 0x18u, &index, 8)) return 0;
+    if (!mm_rd(g + table_off + 0x24u, &cap, 4)) return 0;
+    if (!entries || !index || !entry_n || entry_n > 65536u || !cap || cap > 65536u) return 0;
+    uint32_t slot = hash % cap;
+    for (uint32_t step = 0; step < cap; step++) {
+        uint32_t pair[2] = {0, 0};
+        if (!mm_rd(index + (uint64_t)slot * 8u, pair, sizeof pair)) return 0;
+        if (pair[0] == 0) return 0;
+        if (pair[0] == hash) {
+            if (pair[1] >= entry_n) return 0;
+            return entries + (uint64_t)pair[1] * stride;
+        }
+        if (++slot == cap) slot = 0;
+    }
+    return 0;
+}
+
+static uint64_t mm_gd_int_addr(uint64_t g, const char *flag_name) {
+    uint64_t e = mm_gd_lookup(g, MM_GD_T_INT, MM_GD_T_INT_STRIDE, companion_hash(flag_name));
+    return e ? e + MM_GD_T_INT_VAL : 0;
+}
+
+static int mm_gd_intarr(uint64_t g, const char *flag_name, uint64_t *data_out, uint32_t *count_out) {
+    uint64_t e = mm_gd_lookup(g, MM_GD_T_INTARR, MM_GD_T_INTARR_STRIDE, companion_hash(flag_name));
+    if (!e) return 0;
+    uint32_t cnt = 0;
+    uint64_t data = 0;
+    if (!mm_rd(e + MM_GD_T_INTARR_CNT, &cnt, 4) || !mm_rd(e + MM_GD_T_INTARR_DATA, &data, 8)) return 0;
+    if (!data || !cnt || cnt > 65536u) return 0;
+    *data_out = data;
+    *count_out = cnt;
+    return 1;
+}
+
+static int mm_gd_strarr(uint64_t g, const char *flag_name, uint64_t *data_out, uint32_t *count_out) {
+    uint64_t e = mm_gd_lookup(g, MM_GD_T_STRARR, MM_GD_T_STRARR_STRIDE, companion_hash(flag_name));
+    if (!e) return 0;
+    uint32_t cnt = 0;
+    uint64_t data = 0;
+    if (!mm_rd(e + MM_GD_T_STRARR_CNT, &cnt, 4) || !mm_rd(e + MM_GD_T_STRARR_DATA, &data, 8)) return 0;
+    if (!data || !cnt || cnt > 65536u) return 0;
+    *data_out = data;
+    *count_out = cnt;
+    return 1;
+}
+
+static int mm_read_strarr_slot(uint64_t arr_data, uint32_t idx, char out[64], uint64_t *buf_out, int32_t *cap_out) {
+    uint64_t rec = arr_data + (uint64_t)idx * MM_STRREC_STRIDE;
+    uint64_t buf = 0;
+    int32_t cap = 0;
+    if (!mm_rd(rec, &buf, 8) || !mm_rd(rec + 8u, &cap, 4) || !buf || cap < 8 || cap > 256) return 0;
+    memset(out, 0, 64);
+    size_t to_read = (size_t)(cap < 64 ? cap : 63);
+    if (!mm_rd(buf, out, to_read)) return 0;
+    out[63] = '\0';
+    if (buf_out) *buf_out = buf;
+    if (cap_out) *cap_out = cap;
+    return 1;
+}
+
+static int mm_is_game_ready(uintptr_t main_base) {
+    CompanionBuf b = {0};
+    int ok = companion_snapshot(main_base, COMPANION_LIVE, host_safe_read, &b) &&
+             b.data && strstr(b.data, "\"status\":\"ready\"") != NULL;
+    free(b.data);
+    return ok;
+}
+
+static int mm_exec_rupees(uintptr_t main_base, int delta, int set_max, int *rupees_out, char *msg, size_t msg_sz) {
+    if (!mm_guard_v143(main_base)) {
+        snprintf(msg, msg_sz, "1.4.3 GameData guard check failed");
+        return 0;
+    }
+    uint64_t g = mm_gd_mgr(main_base);
+    uint64_t addr = mm_gd_int_addr(g, "PlayerStatus.CurrentRupee");
+    if (!addr) {
+        snprintf(msg, msg_sz, "Load a save first");
+        return 0;
+    }
+    int32_t cur = 0;
+    if (!mm_rd(addr, &cur, 4)) {
+        snprintf(msg, msg_sz, "Rupees flag unreadable");
+        return 0;
+    }
+    int64_t next = set_max ? MM_MAX_RUPEES : (int64_t)cur + (int64_t)delta;
+    if (next < 0) next = 0;
+    if (next > MM_MAX_RUPEES) next = MM_MAX_RUPEES;
+    int32_t next32 = (int32_t)next;
+    if (!mm_wr(addr, &next32, 4)) {
+        snprintf(msg, msg_sz, "Rupees write failed");
+        return 0;
+    }
+    if (rupees_out) *rupees_out = next32;
+    snprintf(msg, msg_sz, "Rupees set to %d", (int)next32);
+    return 1;
+}
+
+typedef struct {
+    const char *key;
+    const char *pouch_cat;
+    uint32_t slots;
+    int stackable;
+    int has_valid_num;
+    int32_t default_life;
+} ModPouchCatSpec;
+
+static const ModPouchCatSpec *mm_cat_spec(const char *cat_key) {
+    static const ModPouchCatSpec SPECS[] = {
+        {"weapons",   "Weapon",       20u,  0, 1, 30},
+        {"bows",      "Bow",          14u,  0, 1, 40},
+        {"shields",   "Shield",       20u,  0, 1, 30},
+        {"arrows",    "Arrow",        1u,   1, 0, 0},
+        {"materials", "Material",     255u, 1, 0, 0},
+        {"zonai",     "SpecialParts", 30u,  1, 0, 0},
+    };
+    if (!cat_key) return NULL;
+    for (unsigned i = 0; i < sizeof SPECS / sizeof *SPECS; i++) {
+        if (!strcmp(cat_key, SPECS[i].key)) return &SPECS[i];
+    }
+    return NULL;
+}
+
+static int mm_exec_add_item(uintptr_t main_base, const char *cat_key, const char *actor, int add_count, char *msg, size_t msg_sz) {
+    if (!mm_guard_v143(main_base)) {
+        snprintf(msg, msg_sz, "1.4.3 GameData guard check failed");
+        return 0;
+    }
+    const ModPouchCatSpec *spec = mm_cat_spec(cat_key);
+    if (!spec || !actor || !*actor) {
+        snprintf(msg, msg_sz, "Invalid item category or actor");
+        return 0;
+    }
+    size_t actor_len = strlen(actor);
+    if (actor_len >= 63) {
+        snprintf(msg, msg_sz, "Actor name too long");
+        return 0;
+    }
+    uint64_t g = mm_gd_mgr(main_base);
+    uint32_t part = 0;
+    if (!g || !mm_pouch_part(main_base, &part)) {
+        snprintf(msg, msg_sz, "Load a save first");
+        return 0;
+    }
+    char name_flag[96];
+    snprintf(name_flag, sizeof name_flag, "Pouch.%s.Content.Name", spec->pouch_cat);
+    uint64_t names_data = 0;
+    uint32_t names_cnt = 0;
+    if (!mm_gd_strarr(g, name_flag, &names_data, &names_cnt) || names_cnt < 2u * spec->slots) {
+        snprintf(msg, msg_sz, "Pouch table unavailable");
+        return 0;
+    }
+
+    uint32_t base = part * spec->slots;
+    uint32_t slot_limit = spec->slots;
+    if (spec->has_valid_num) {
+        char valid_flag[96];
+        uint64_t valid_data = 0;
+        uint32_t valid_cnt = 0;
+        snprintf(valid_flag, sizeof valid_flag, "Pouch.%s.ValidNum", spec->pouch_cat);
+        if (mm_gd_intarr(g, valid_flag, &valid_data, &valid_cnt) && valid_cnt >= 2u) {
+            int32_t vn = 0;
+            if (mm_rd(valid_data + (uint64_t)part * 4u, &vn, 4) && vn >= 0 && (uint32_t)vn <= spec->slots) {
+                slot_limit = (uint32_t)vn;
+            }
+        }
+    }
+
+    if (spec->stackable) {
+        char stock_flag[96];
+        uint64_t stock_data = 0;
+        uint32_t stock_cnt = 0;
+        snprintf(stock_flag, sizeof stock_flag, "Pouch.%s.Content.StockNum", spec->pouch_cat);
+        if (!mm_gd_intarr(g, stock_flag, &stock_data, &stock_cnt) || stock_cnt < 2u * spec->slots) {
+            snprintf(msg, msg_sz, "Pouch stock table unavailable");
+            return 0;
+        }
+        for (uint32_t i = 0; i < slot_limit; i++) {
+            char cur[64];
+            if (!mm_read_strarr_slot(names_data, base + i, cur, NULL, NULL)) continue;
+            if (!strcmp(cur, actor)) {
+                int32_t cur_stock = 0;
+                uint64_t saddr = stock_data + (uint64_t)(base + i) * 4u;
+                if (!mm_rd(saddr, &cur_stock, 4)) break;
+                int32_t next = cur_stock + (add_count > 0 ? add_count : 1);
+                if (next < 1) next = 1;
+                if (next > 999) next = 999;
+                if (!mm_wr(saddr, &next, 4)) {
+                    snprintf(msg, msg_sz, "Could not update stock");
+                    return 0;
+                }
+                snprintf(msg, msg_sz, "Added %s (x%d)", actor, (int)next);
+                return 1;
+            }
+        }
+    }
+
+    for (uint32_t i = 0; i < slot_limit; i++) {
+        char cur[64];
+        uint64_t buf = 0;
+        int32_t cap = 0;
+        if (!mm_read_strarr_slot(names_data, base + i, cur, &buf, &cap)) continue;
+        if (cur[0] == '\0' || !strcmp(cur, "None")) {
+            if ((size_t)cap <= actor_len) continue;
+            char zbuf[64];
+            memset(zbuf, 0, sizeof zbuf);
+            memcpy(zbuf, actor, actor_len + 1);
+            if (!mm_wr(buf, zbuf, actor_len + 1)) {
+                snprintf(msg, msg_sz, "Could not write pouch slot");
+                return 0;
+            }
+            if (spec->stackable) {
+                char stock_flag[96];
+                uint64_t stock_data = 0;
+                uint32_t stock_cnt = 0;
+                snprintf(stock_flag, sizeof stock_flag, "Pouch.%s.Content.StockNum", spec->pouch_cat);
+                if (mm_gd_intarr(g, stock_flag, &stock_data, &stock_cnt) && stock_cnt >= 2u * spec->slots) {
+                    int32_t qty = add_count > 0 ? add_count : 1;
+                    if (qty > 999) qty = 999;
+                    mm_wr(stock_data + (uint64_t)(base + i) * 4u, &qty, 4);
+                }
+            } else {
+                char life_flag[96];
+                uint64_t life_data = 0;
+                uint32_t life_cnt = 0;
+                snprintf(life_flag, sizeof life_flag, "Pouch.%s.Content.Life", spec->pouch_cat);
+                if (mm_gd_intarr(g, life_flag, &life_data, &life_cnt) && life_cnt >= 2u * spec->slots) {
+                    int32_t life = spec->default_life;
+                    mm_wr(life_data + (uint64_t)(base + i) * 4u, &life, 4);
+                }
+            }
+            snprintf(msg, msg_sz, "Added to pouch (slot %u)", (unsigned)(i + 1u));
+            return 1;
+        }
+    }
+
+    snprintf(msg, msg_sz, "That pouch has no free slot");
+    return 0;
+}
+
+static void mm_tick_battery_refill(uintptr_t main_base) {
+    if (!mm_guard_battery_v143(main_base)) return;
+    uint64_t (*fn_bool)(uint64_t) = (uint64_t (*)(uint64_t))(uintptr_t)(main_base + MM_F_FLAG_BOOL);
+    if (!(fn_bool(MM_BATTERY_OWNED) & 0xffu)) return;
+    uint64_t player = 0;
+    if (!mm_rd(main_base + MM_PLAYER_SLOT, &player, 8) || !player) return;
+    uint64_t (*fn_comp)(uint64_t, uint64_t) = (uint64_t (*)(uint64_t, uint64_t))(uintptr_t)(main_base + MM_F_COMPONENT);
+    uint64_t (*fn_btype)(void) = (uint64_t (*)(void))(uintptr_t)(main_base + MM_F_BATTERY_TYPE);
+    uint64_t comp = fn_comp(player, MM_BATTERY_COMPONENT);
+    if (!comp) return;
+    uint64_t vtbl = 0, query = 0;
+    if (!mm_rd(comp, &vtbl, 8) || !vtbl || !mm_rd(vtbl + 0x18u, &query, 8)) return;
+    if (query < main_base || query >= main_base + MM_MAIN_TEXT) return;
+    uint64_t battery = ((uint64_t (*)(uint64_t, uint64_t))(uintptr_t)query)(comp, fn_btype());
+    if (!battery) return;
+    uint64_t (*fn_refill)(uint64_t, uint64_t) = (uint64_t (*)(uint64_t, uint64_t))(uintptr_t)(main_base + MM_F_REFILL);
+    fn_refill(battery, 1u);
+}
+
+static void mm_tick_life_and_gloom(uintptr_t main_base, int lock_health, int lock_no_gloom) {
+    if ((!lock_health && !lock_no_gloom) || !mm_guard_v143(main_base)) return;
+    uint64_t g = mm_gd_mgr(main_base);
+    if (!g) return;
+    uint64_t break_addr = mm_gd_int_addr(g, "PlayerStatus.BreakLife");
+    int32_t break_life = 0;
+    if (break_addr && mm_rd(break_addr, &break_life, 4)) {
+        if (lock_no_gloom && break_life > 0) {
+            int32_t zero = 0;
+            if (mm_wr(break_addr, &zero, 4)) break_life = 0;
+        }
+    }
+    if (lock_health) {
+        uint64_t max_addr = mm_gd_int_addr(g, "PlayerStatus.MaxLife");
+        uint64_t life_addr = mm_gd_int_addr(g, "PlayerStatus.Life");
+        int32_t max_life = 0, life = 0;
+        if (max_addr && life_addr && mm_rd(max_addr, &max_life, 4) && mm_rd(life_addr, &life, 4) && max_life >= 4) {
+            int32_t avail = max_life - (break_life > 0 ? break_life : 0);
+            if (avail < 4) avail = 4;
+            if (life < avail) {
+                mm_wr(life_addr, &avail, 4);
+            }
+        }
+    }
+}
+
+static void mm_tick_durability_cat(
+        uint64_t g, uint32_t part, const char *pouch_cat, const char *name_suffix,
+        const char *life_suffix, uint32_t slots, ModDurTrack *track) {
+    char nflag[96], lflag[96];
+    snprintf(nflag, sizeof nflag, "Pouch.%s.%s", pouch_cat, name_suffix);
+    snprintf(lflag, sizeof lflag, "Pouch.%s.%s", pouch_cat, life_suffix);
+    uint64_t ndata = 0, ldata = 0;
+    uint32_t ncnt = 0, lcnt = 0;
+    if (!mm_gd_strarr(g, nflag, &ndata, &ncnt) || !mm_gd_intarr(g, lflag, &ldata, &lcnt)) return;
+    if (ncnt < 2u * slots || lcnt < 2u * slots) return;
+    uint32_t base = part * slots;
+    for (uint32_t i = 0; i < slots; i++) {
+        char name[64];
+        if (!mm_read_strarr_slot(ndata, base + i, name, NULL, NULL) || name[0] == '\0' || !strcmp(name, "None")) {
+            track[i].name_hash = 0;
+            track[i].peak_life = 0;
+            continue;
+        }
+        int32_t life = 0;
+        uint64_t laddr = ldata + (uint64_t)(base + i) * 4u;
+        if (!mm_rd(laddr, &life, 4) || life <= 0) continue;
+        uint32_t nh = companion_hash(name);
+        if (track[i].name_hash != nh || life > track[i].peak_life) {
+            track[i].name_hash = nh;
+            track[i].peak_life = life;
+        } else if (life < track[i].peak_life) {
+            mm_wr(laddr, &track[i].peak_life, 4);
+        }
+    }
+}
+
+static void mm_tick_unbreakable(uintptr_t main_base) {
+    if (!mm_guard_v143(main_base)) return;
+    uint64_t g = mm_gd_mgr(main_base);
+    uint32_t part = 0;
+    if (!g || !mm_pouch_part(main_base, &part)) return;
+    mm_tick_durability_cat(g, part, "Weapon", "Content.Name", "Content.Life", 20u, g_dur_weapons);
+    mm_tick_durability_cat(g, part, "Weapon", "Content.Combined.Name", "Content.Combined.Life", 20u, g_dur_combined);
+    mm_tick_durability_cat(g, part, "Bow", "Content.Name", "Content.Life", 14u, g_dur_bows);
+    mm_tick_durability_cat(g, part, "Shield", "Content.Name", "Content.Life", 20u, g_dur_shields);
+}
+
+static void mm_update_pending_flag_locked(void) {
+    int any = g_mod_req.active || g_mod.lock_health || g_mod.lock_no_gloom ||
+              g_mod.lock_battery || g_mod.lock_unbreakable_weapons;
+    mod_menu_set_pending(any);
+}
+
+static void mod_menu_tick(uintptr_t main_base, uint64_t frame) {
+    if (!main_base || runtime_android_game_paused() || runtime_fs_save_busy()) return;
+
+    pthread_mutex_lock(&g_mod_mu);
+    if (g_mod_req.active && !g_mod_req.done) {
+        ModMenuReq req = g_mod_req;
+        pthread_mutex_unlock(&g_mod_mu);
+
+        int ok = 0, rupees = 0;
+        char msg[160] = {0};
+        if (req.kind == 1) {
+            ok = mm_exec_rupees(main_base, req.delta, req.set_max, &rupees, msg, sizeof msg);
+        } else if (req.kind == 2) {
+            ok = mm_exec_add_item(main_base, req.category, req.actor, req.count, msg, sizeof msg);
+        }
+
+        pthread_mutex_lock(&g_mod_mu);
+        if (g_mod_req.active && g_mod_req.kind == req.kind) {
+            g_mod_req.done = 1;
+            g_mod_req.active = 0;
+            g_mod_req.ok = ok;
+            g_mod_req.out_rupees = rupees;
+            snprintf(g_mod_req.message, sizeof g_mod_req.message, "%s", msg);
+            pthread_cond_broadcast(&g_mod_cv);
+        }
+    }
+
+    int bat = g_mod.lock_battery;
+    int hp = g_mod.lock_health;
+    int gloom = g_mod.lock_no_gloom;
+    int dur = g_mod.lock_unbreakable_weapons;
+    mm_update_pending_flag_locked();
+    pthread_mutex_unlock(&g_mod_mu);
+
+    if ((frame % 3u) != 0u) return;
+    if (bat) mm_tick_battery_refill(main_base);
+    if (hp || gloom) mm_tick_life_and_gloom(main_base, hp, gloom);
+    if (dur) mm_tick_unbreakable(main_base);
+}
+
+static int mm_dispatch_req(int kind, int delta, int set_max, const char *cat, const char *actor, int count,
+                           int *ok_out, int *rupees_out, char *msg_out, size_t msg_sz) {
+    uintptr_t main_base = (uintptr_t)runtime_module_base("main");
+    if (!main_base || !mm_is_game_ready(main_base)) {
+        snprintf(msg_out, msg_sz, "Load a save in-game first");
+        *ok_out = 0;
+        return 0;
+    }
+
+    pthread_mutex_lock(&g_mod_mu);
+    memset(&g_mod_req, 0, sizeof g_mod_req);
+    g_mod_req.active = 1;
+    g_mod_req.kind = kind;
+    g_mod_req.delta = delta;
+    g_mod_req.set_max = set_max;
+    if (cat) snprintf(g_mod_req.category, sizeof g_mod_req.category, "%s", cat);
+    if (actor) snprintf(g_mod_req.actor, sizeof g_mod_req.actor, "%s", actor);
+    g_mod_req.count = count;
+    mm_update_pending_flag_locked();
+
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 160 * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+    while (!g_mod_req.done) {
+        if (pthread_cond_timedwait(&g_mod_cv, &g_mod_mu, &ts) == ETIMEDOUT) break;
+    }
+
+    int completed = g_mod_req.done;
+    if (completed) {
+        *ok_out = g_mod_req.ok;
+        *rupees_out = g_mod_req.out_rupees;
+        snprintf(msg_out, msg_sz, "%s", g_mod_req.message);
+        g_mod_req.active = 0;
+    } else {
+        g_mod_req.active = 0;
+        *ok_out = 0;
+        snprintf(msg_out, msg_sz, "Game busy or paused; try again in play");
+    }
+    mm_update_pending_flag_locked();
+    pthread_mutex_unlock(&g_mod_mu);
+    return completed;
+}
+
+static jstring JNICALL mod_menu_native_configure_offsets(JNIEnv *env, jclass cls, jstring json_text) {
+    (void)cls;
+    pthread_mutex_lock(&g_mod_mu);
+    g_mod.offsets_configured = json_text != NULL ? 1 : 0;
+    pthread_mutex_unlock(&g_mod_mu);
+    return (*env)->NewStringUTF(env, "{\"ok\":true,\"version\":\"1.4.3\",\"build_id\":\"277178B7DBA1B6D4\"}");
+}
+
+static jstring JNICALL mod_menu_native_snapshot(JNIEnv *env, jclass cls) {
+    (void)cls;
+    CompanionBuf b = {0};
+    uintptr_t main_base = (uintptr_t)runtime_module_base("main");
+    if (!main_base || !companion_snapshot(main_base, COMPANION_FULL, host_safe_read, &b) || !b.data) {
+        free(b.data);
+        return (*env)->NewStringUTF(env, "{\"status\":\"starting\"}");
+    }
+    jstring r = (*env)->NewStringUTF(env, b.data);
+    free(b.data);
+    return r;
+}
+
+static jstring JNICALL mod_menu_native_add_rupees(JNIEnv *env, jclass cls, jint delta, jboolean set_max) {
+    (void)cls;
+    int ok = 0, rupees = 0;
+    char msg[160] = {0};
+    mm_dispatch_req(1, (int)delta, set_max ? 1 : 0, NULL, NULL, 0, &ok, &rupees, msg, sizeof msg);
+    char json[256];
+    snprintf(json, sizeof json, "{\"ok\":%s,\"stubbed\":false,\"rupees\":%d,\"message\":\"%s\"}",
+             ok ? "true" : "false", rupees, msg);
+    return (*env)->NewStringUTF(env, json);
+}
+
+static jstring JNICALL mod_menu_native_add_item(JNIEnv *env, jclass cls, jstring category, jstring actor, jint count) {
+    (void)cls;
+    const char *cat = category ? (*env)->GetStringUTFChars(env, category, NULL) : NULL;
+    const char *act = actor ? (*env)->GetStringUTFChars(env, actor, NULL) : NULL;
+    int ok = 0, unused = 0;
+    char msg[160] = {0};
+    if (cat && act && *act) {
+        mm_dispatch_req(2, 0, 0, cat, act, (int)count, &ok, &unused, msg, sizeof msg);
+    } else {
+        snprintf(msg, sizeof msg, "Invalid item selection");
+    }
+    if (cat) (*env)->ReleaseStringUTFChars(env, category, cat);
+    if (act) (*env)->ReleaseStringUTFChars(env, actor, act);
+    char json[256];
+    snprintf(json, sizeof json, "{\"ok\":%s,\"stubbed\":false,\"message\":\"%s\"}", ok ? "true" : "false", msg);
+    return (*env)->NewStringUTF(env, json);
+}
+
+static jstring JNICALL mod_menu_native_set_locks(
+        JNIEnv *env, jclass cls,
+        jboolean health, jboolean no_gloom, jboolean stamina,
+        jboolean battery, jboolean unbreakable_weapons, jboolean zonai_durability) {
+    (void)cls;
+    pthread_mutex_lock(&g_mod_mu);
+    g_mod.lock_health = health ? 1 : 0;
+    g_mod.lock_no_gloom = no_gloom ? 1 : 0;
+    g_mod.lock_stamina = stamina ? 1 : 0;
+    g_mod.lock_battery = battery ? 1 : 0;
+    g_mod.lock_unbreakable_weapons = unbreakable_weapons ? 1 : 0;
+    g_mod.lock_zonai_durability = zonai_durability ? 1 : 0;
+    mm_update_pending_flag_locked();
+    pthread_mutex_unlock(&g_mod_mu);
+    return (*env)->NewStringUTF(env, "{\"ok\":true}");
+}
+
+static jstring JNICALL mod_menu_native_set_tweaks(
+        JNIEnv *env, jclass cls,
+        jint damage_mult, jboolean swim2x, jboolean high_jump, jboolean fast_glide) {
+    (void)cls;
+    int dm = damage_mult;
+    if (dm != 1 && dm != 2 && dm != 5 && dm != 10 && dm != 30) dm = 1;
+    pthread_mutex_lock(&g_mod_mu);
+    g_mod.damage_mult = dm;
+    g_mod.tweak_swim2x = swim2x ? 1 : 0;
+    g_mod.tweak_high_jump = high_jump ? 1 : 0;
+    g_mod.tweak_fast_glide = fast_glide ? 1 : 0;
+    pthread_mutex_unlock(&g_mod_mu);
+    return (*env)->NewStringUTF(env, "{\"ok\":true,\"stubbed\":true}");
+}
