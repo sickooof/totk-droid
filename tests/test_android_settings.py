@@ -18,7 +18,7 @@ ALLOWED = {'TOTK_FPS60', 'TOTK_GPU_TIME', 'TOTK_FRAMEGEN', 'TOTK_REALTIME', 'TOT
            'DM_PRESENT_INTERVAL', 'TOTK_PRESENT_SLOTS', 'TOTK_VK_PRESENT', 'TOTK_ACQUIRE_SLACK', 'TOTK_ACQUIRE_CLOCK',
            'TOTK_PACE', 'TOTK_ASYNC_REPLAY', 'TOTK_RENDER_RES', 'TOTK_POST_SCALE', 'TOTK_POST_SHARPNESS',
            'TOTK_POST_SGSR_SHARPNESS', 'TOTK_FXAA', 'TOTK_POST_AA', 'TOTK_SHADOW_RES', 'TOTK_SHADOW_CASCADES', 'TOTK_POINT_SHADOWS', 'TOTK_FAR_CLAMP',
-           'TOTK_COLOR_PRESET', 'TOTK_OPERATION_MODE',
+           'TOTK_COLOR_PRESET', 'TOTK_SHADER_PRESET', 'TOTK_OPERATION_MODE',
            'TOTK_NATIVE_UI', 'TOTK_ASPECT', 'TOTK_PRESENT_STRETCH', 'TOTK_OVERLAY', 'TOTK_OVERLAY_POS', 'TOTK_COMPANION', 'TOTK_FACE_BUTTONS',
            'TOTK_AUDIO_PREFILL_MS', 'TOTK_LOCALE', 'TOTK_LANG', 'TOTK_DATA_DIR', 'TOTK_RUMBLE', 'TOTK_RUMBLE_GAIN', 'TOTK_GYRO',
            'TOTK_AUTOLOAD', 'TOTK_VK_SPLIT_PASS_DRAWS', 'TOTK_ADPF_GPU', 'TOTK_LOW_MEMORY', 'TOTK_FPS60_HYSTERESIS',
@@ -36,6 +36,9 @@ THOR_SOCS = ('QCS8550', 'QCM8550', 'SM8550', 'qcs8550', 'SM8550-AB')
 FORTY = ['TOTK_FPS60=1', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=40', 'TOTK_UNCAPPED_INTERVAL=1',
          'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=0', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=auto',
          'TOTK_ACQUIRE_SLACK=0', 'TOTK_ACQUIRE_CLOCK=0', 'TOTK_FRAME_RATE_HINT=1', 'TOTK_FRAME_RATE_HINT_HZ=120']
+FORTY_FIVE = ['TOTK_FPS60=1', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=45', 'TOTK_UNCAPPED_INTERVAL=1',
+              'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=0', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=0',
+              'TOTK_ACQUIRE_SLACK=0', 'TOTK_ACQUIRE_CLOCK=0', 'TOTK_FRAME_RATE_HINT=1', 'TOTK_FRAME_RATE_HINT_HZ=max']
 UNLIMITED = ['TOTK_FPS60=1', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=120', 'TOTK_UNCAPPED_INTERVAL=1',
              'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=0', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=0',
              'TOTK_ACQUIRE_SLACK=0', 'TOTK_ACQUIRE_CLOCK=0', 'TOTK_FRAME_RATE_HINT=1', 'TOTK_FRAME_RATE_HINT_HZ=max']
@@ -51,11 +54,13 @@ LEGACY_PRESET_ENV = {
     'smooth': ENV_HEADER + '\n'.join(FRAMEGEN) + '\nTOTK_RENDER_RES=1152x648\n' + ENV_TAIL,
     '60fps': ENV_HEADER + 'TOTK_FPS60=1\nTOTK_GPU_TIME=hardware\nTOTK_ACQUIRE_SLACK=1\n' + ENV_TAIL,
 }
-# Duo and Thor share the block; display locking is a runtime default, not a menu line.
+# Balanced preset defaults to 45 fps own-clock on 8 Elite and non-Elite SD 8 Gen 1-5 chips.
+BALANCED_45_ENV = ENV_HEADER + '\n'.join(FORTY_FIVE) + '\n' + ENV_TAIL
+# Duo and Thor share the 30 fps block; display locking is a runtime default, not a menu line.
 PRESET_ENV = {
     **LEGACY_PRESET_ENV,
     'light': ENV_HEADER + '\n'.join(THIRTY) + '\nTOTK_RENDER_RES=960x540\n' + ENV_TAIL,
-    'balanced': ENV_HEADER + '\n'.join(THIRTY) + '\n' + ENV_TAIL,
+    'balanced': BALANCED_45_ENV,
 }
 
 
@@ -129,6 +134,11 @@ class SettingsTests(unittest.TestCase):
         self.assertFalse(any(l.startswith('TOTK_POINT_SHADOWS') for l in self.env(point_shadows='default')))
         self.assertIn('TOTK_FAR_CLAMP=8000', self.env(far_clamp='8000'))
         self.assertFalse(any(l.startswith('TOTK_FAR_CLAMP') for l in self.env(far_clamp='off')))
+        combo = self.env(color_preset='graded', shader_preset='clarity_vivid')
+        self.assertIn('TOTK_COLOR_PRESET=graded', combo)
+        self.assertIn('TOTK_SHADER_PRESET=clarity_vivid', combo)
+        self.assertFalse(any(l.startswith('TOTK_COLOR_PRESET') for l in self.env(color_preset='off')))
+        self.assertFalse(any(l.startswith('TOTK_SHADER_PRESET') for l in self.env(shader_preset='off')))
         self.assertIn('TOTK_AUDIO_PREFILL_MS=10', self.env(audio_latency='low'))
         off = self.env(aa='off')
         self.assertIn('TOTK_FXAA=0', off); self.assertNotIn('TOTK_POST_AA=smaa', off)
@@ -139,7 +149,8 @@ class SettingsTests(unittest.TestCase):
             for latency in ('responsive', 'balanced', 'smoothest'):
                 with self.subTest(soc=soc, latency=latency):
                     env = self.env(soc=soc, frame_rate='40', latency=latency, gpu_feed='off')
-                    self.assertEqual(env, FORTY + ENV_TAIL.splitlines())
+                    expected = THIRTY + ENV_TAIL.splitlines() if soc == 'CQ7790S' else FORTY + ENV_TAIL.splitlines()
+                    self.assertEqual(env, expected)
                     self.assertFalse(any(line.startswith(('DM_PRESENT_', 'TOTK_FPS60_HYSTERESIS', 'TOTK_GPU_TIME')) for line in env))
         self.assertEqual(self.run_probe('preset frame_rate=40'), ['custom'])
         # 40 is stored verbatim, but interpolation still requires real 30.
@@ -149,17 +160,19 @@ class SettingsTests(unittest.TestCase):
                                                          'set frame_rate=40 frame_gen=on'))
         self.assertEqual((forty['frame_rate'], forty['frame_gen']), ('40', 'off'))
         self.assertEqual((generated['frame_rate'], generated['frame_gen']), ('30', 'on'))
-        self.assertEqual(self.run_probe('latency frame_rate=40', 'latency frame_rate=30',
+        self.assertEqual(self.run_probe('latency frame_rate=40', 'latency frame_rate=45', 'latency frame_rate=30',
                                        'latency frame_rate=60', 'latency frame_gen=on'),
-                         ['true', 'false', 'false', 'true'])
+                         ['true', 'true', 'false', 'false', 'true'])
 
     def test_forty_menu_copy_and_choice_cycle(self):
         strings = (SOURCE.parent / 'Strings.java').read_text()
         self.assertIn('Smoothest on 120 Hz displays; on 60 Hz it is uneven.', strings)
-        forward, back, sixty, wrap = map(self.values, self.run_probe(
+        forward, back, forty_five, sixty, wrap = map(self.values, self.run_probe(
             'step frame_rate 1', 'step frame_rate -1 frame_rate=60',
-            'step frame_rate 1 frame_rate=40', 'step frame_rate 1 frame_rate=60'))
-        self.assertEqual([v['frame_rate'] for v in (forward, back, sixty, wrap)], ['40', '40', '60', 'unlimited'])
+            'step frame_rate 1 frame_rate=40', 'step frame_rate 1 frame_rate=45',
+            'step frame_rate 1 frame_rate=60'))
+        self.assertEqual([v['frame_rate'] for v in (forward, back, forty_five, sixty, wrap)],
+                         ['40', '45', '45', '60', 'unlimited'])
 
     def test_leaving_forty_removes_its_entire_timing_block(self):
         for rate, preset in (('30', 'balanced'), ('60', '60fps')):
@@ -174,12 +187,15 @@ class SettingsTests(unittest.TestCase):
         for soc in (None, 'QCS8550', 'CQ8725S', 'CQ7790S'):
             for latency in ('responsive', 'balanced', 'smoothest'):
                 with self.subTest(soc=soc, latency=latency):
+                    expected = (UNLIMITED if soc in (None, 'CQ8725S')
+                                else FORTY_FIVE if soc == 'QCS8550'
+                                else THIRTY) + ENV_TAIL.splitlines()
                     self.assertEqual(self.env(soc=soc, frame_rate='unlimited', latency=latency, gpu_feed='off'),
-                                     UNLIMITED + ENV_TAIL.splitlines())
+                                     expected)
         self.assertEqual(self.run_probe('preset frame_rate=unlimited', 'latency frame_rate=unlimited'), ['custom', 'true'])
         self.assertEqual(self.values(self.run_probe('stored frame_rate=unlimited')[0])['frame_rate'], 'unlimited')
         self.assertEqual(self.values(self.run_probe('stored frame_rate=unlimited frame_gen=on')[0])['frame_rate'], '30')
-        for rate in ('30', '40', '60'):
+        for rate in ('30', '40', '45', '60'):
             self.assertEqual(self.run_probe(f'envset en-GB frame_rate=unlimited frame_rate={rate}'),
                              self.run_probe(f'env en-GB frame_rate={rate}'))
             self.assertEqual(self.run_probe(f'envset en-GB frame_rate={rate} frame_rate=unlimited'),
@@ -251,13 +267,24 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(self.run_probe('preset ' + ' '.join(f'{k}={v}' for k, v in values.items())), ['balanced'])
 
     def test_preset_env_bytes(self):
+        sd8_mid = THOR_SOCS + ('SM8650',)
         for preset, before in LEGACY_PRESET_ENV.items():
             with self.subTest(preset=preset):
+                expected_nosoc = BALANCED_45_ENV if preset == 'balanced' else before
                 actual = self.run_probe(f'envpreset {preset} en-GB')[0].replace('|', '\n')
-                self.assertEqual(actual, before)
+                self.assertEqual(actual, expected_nosoc)
                 for soc in THOR_SOCS + DUO_SOCS + (
                             'unknown', 'SM8650', 'XSM8750', 'CQ8725SA', 'XCQ7790S', 'SM77500', 'CQ7790SA', 'XQCS8550', 'SM85500'):
-                    expected = PRESET_ENV[preset] if soc in THOR_SOCS + DUO_SOCS else before
+                    if preset == 'smooth':
+                        expected = before
+                    elif preset == 'light':
+                        expected = PRESET_ENV['light'] if soc in THOR_SOCS + DUO_SOCS else before
+                    elif soc in sd8_mid:
+                        expected = BALANCED_45_ENV
+                    elif soc in DUO_SOCS:
+                        expected = ENV_HEADER + '\n'.join(THIRTY) + '\n' + ENV_TAIL
+                    else:
+                        expected = LEGACY_PRESET_ENV['balanced']
                     self.assertEqual(self.run_probe(f'envsocpreset {preset} {soc} en-GB')[0].replace('|', '\n'), expected)
                 for feed in ('off', 'on'):
                     values = self.values(self.run_probe(f'apply {preset} gpu_feed={feed}')[0])
@@ -274,9 +301,15 @@ class SettingsTests(unittest.TestCase):
         for soc in ('CQ8725S', 'SM8750', 'cq8725s', 'SM8750-AB'):
             for preset, legacy in LEGACY_PRESET_ENV.items():
                 with self.subTest(soc=soc, preset=preset):
-                    # Before this change Odin added only the GPU feed pair, outside frame generation.
-                    anchor = 'TOTK_GPU_TIME=hardware\n' if preset == '60fps' else 'TOTK_FPS60=0\n'
-                    before = legacy if preset == 'smooth' else legacy.replace(anchor, anchor + '\n'.join(GPU_FEED) + '\n')
+                    # Odin adds the GPU feed pair outside frame generation; balanced runs at 45 fps own-clock.
+                    if preset == 'smooth':
+                        before = legacy
+                    elif preset == 'balanced':
+                        before = ENV_HEADER + '\n'.join(FORTY_FIVE + GPU_FEED) + '\n' + ENV_TAIL
+                    elif preset == '60fps':
+                        before = legacy.replace('TOTK_GPU_TIME=hardware\n', 'TOTK_GPU_TIME=hardware\n' + '\n'.join(GPU_FEED) + '\n')
+                    else:
+                        before = legacy.replace('TOTK_FPS60=0\n', 'TOTK_FPS60=0\n' + '\n'.join(GPU_FEED) + '\n')
                     expected = before.replace('TOTK_GPU_TIME=hardware\n', 'TOTK_GPU_TIME=hardware\n' + switch)
                     actual = self.run_probe(f'envsocpreset {preset} {soc} en-GB')[0].replace('|', '\n')
                     self.assertEqual(actual.encode(), expected.encode())
@@ -286,6 +319,7 @@ class SettingsTests(unittest.TestCase):
             for line in switch.splitlines():
                 self.assertIn(line, self.env(soc=soc, frame_rate='60', gpu_feed='off', shadows='low'))
                 self.assertNotIn(line, self.env(soc=soc, frame_rate='30'))
+                self.assertNotIn(line, self.env(soc=soc, frame_rate='45'))
                 self.assertNotIn(line, self.env(soc=soc, frame_rate='60', frame_gen='on'))
             generated = self.run_probe(f'envsocpreset 60fps {soc} en-GB frame_gen=on')[0]
             self.assertNotIn('TOTK_FPS60_HYSTERESIS', generated)
@@ -298,69 +332,78 @@ class SettingsTests(unittest.TestCase):
             self.assertNotIn('fps60_hysteresis', self.values(self.run_probe(f'storedsoc {soc} frame_rate=60')[0]))
 
     def test_every_chip_rate_and_framegen_has_exact_env_bytes(self):
+        sd8_mid = THOR_SOCS + ('SM8650',)
         for soc in ('CQ8725S', 'SM8750', 'cq8725s', 'SM8750-AB') + THOR_SOCS + DUO_SOCS + (
                     'unknown', 'SM8650', 'XSM8750', 'CQ8725SA', 'XCQ7790S', 'SM77500', 'CQ7790SA', 'XQCS8550', 'SM85500'):
             elite = soc in ('CQ8725S', 'SM8750', 'cq8725s', 'SM8750-AB')
-            for rate in ('30', '40', '60', 'unlimited'):
+            mid = soc in sd8_mid
+            for rate in ('30', '40', '45', '60', 'unlimited'):
+                eff = rate if elite else ('45' if rate in ('60', 'unlimited') else rate) if mid else '30'
                 for framegen in ('off', 'on'):
                     for feed in ('off', 'on'):
                         with self.subTest(soc=soc, rate=rate, framegen=framegen, feed=feed):
-                            # Freeze main's exact bytes for every supported rate and frame-generation state.
-                            native60 = rate == '60' and framegen == 'off'
+                            hints = GPU_FEED if feed == 'on' else []
                             if framegen == 'on':
-                                before = ENV_HEADER + '\n'.join(FRAMEGEN) + '\n' + ENV_TAIL
-                            elif rate in ('40', 'unlimited'):
-                                hints = GPU_FEED if feed == 'on' else []
-                                timing = FORTY if rate == '40' else UNLIMITED
-                                before = ENV_HEADER + '\n'.join(timing + hints) + '\n' + ENV_TAIL
+                                expected = ENV_HEADER + '\n'.join(FRAMEGEN) + '\n' + ENV_TAIL
+                            elif eff == '30' and soc in DUO_SOCS + THOR_SOCS:
+                                expected = ENV_HEADER + '\n'.join(THIRTY + hints) + '\n' + ENV_TAIL
+                            elif eff in ('40', '45', 'unlimited'):
+                                timing = FORTY if eff == '40' else FORTY_FIVE if eff == '45' else UNLIMITED
+                                expected = ENV_HEADER + '\n'.join(timing + hints) + '\n' + ENV_TAIL
                             else:
+                                native60 = eff == '60'
                                 head = ['TOTK_FPS60=1', 'TOTK_GPU_TIME=hardware'] if native60 else ['TOTK_FPS60=0']
                                 if native60 and elite:
-                                    head += ['TOTK_FPS60_HYSTERESIS=1']
-                                if feed == 'on':
-                                    head += GPU_FEED
-                                before = ENV_HEADER + '\n'.join(head) + '\nTOTK_ACQUIRE_SLACK=1\n' + ENV_TAIL
-                            expected = before
-                            if rate == '30' and framegen == 'off' and soc in DUO_SOCS + THOR_SOCS:
-                                hints = GPU_FEED if feed == 'on' else []
-                                expected = ENV_HEADER + '\n'.join(THIRTY + hints) + '\n' + ENV_TAIL
-                            elif native60 and elite:
-                                expected = before.replace('TOTK_FPS60_HYSTERESIS=1\n',
-                                                          'TOTK_FPS60_HYSTERESIS=1\nTOTK_FRAME_LAG=1\n')
+                                    head += ['TOTK_FPS60_HYSTERESIS=1', 'TOTK_FRAME_LAG=1']
+                                head += hints
+                                expected = ENV_HEADER + '\n'.join(head) + '\nTOTK_ACQUIRE_SLACK=1\n' + ENV_TAIL
                             actual = self.run_probe(f'envsoc {soc} en-GB frame_rate={rate} frame_gen={framegen} gpu_feed={feed}')[0].replace('|', '\n')
                             self.assertEqual(actual.encode(), expected.encode())
                             keys = [line.split('=', 1)[0] for line in actual.splitlines() if not line.startswith('#')]
                             self.assertEqual(len(keys), len(set(keys)), 'a key written twice')
                             self.assertLessEqual(set(keys), ALLOWED)
             first = self.run_probe(f'envfirst {soc} en-GB')[0].replace('|', '\n')
-            preset = '60fps' if elite else 'balanced' if soc in THOR_SOCS else 'light'
+            preset = '60fps' if elite else 'balanced' if mid else 'light'
             self.assertEqual(first, self.run_probe(f'envsocpreset {preset} {soc} en-GB')[0].replace('|', '\n'))
             self.assertEqual('TOTK_FRAME_LAG=1\n' in first, elite)
 
     def test_thirty_policy_latency_labels_and_round_trip_transitions(self):
+        sd8_mid = THOR_SOCS + ('SM8650',)
+        hint_for = {'30': 'Fixed for 30 fps', '40': 'Fixed for 40 fps', '45': 'Fixed for 45 fps',
+                    '60': '-', 'unlimited': 'Fixed for Unlimited'}
         for soc in THOR_SOCS + DUO_SOCS + (
                     'unknown', 'SM8650', 'XSM8750', 'CQ8725SA', 'CQ8725S', 'SM8750', 'SM8750-AB',
                     'XCQ7790S', 'SM77500', 'CQ7790SA', 'XQCS8550', 'SM85500', '-'):
+            elite = soc in ('CQ8725S', 'SM8750', 'SM8750-AB')
+            mid = soc in sd8_mid
+            uncapped = soc == '-'
             own_thirty = soc in DUO_SOCS + THOR_SOCS
             for latency in ('responsive', 'balanced', 'smoothest'):
                 with self.subTest(soc=soc, latency=latency):
                     prefix = f'frame_gen=off gpu_feed=off latency={latency}'
                     thirty = self.run_probe(f'envsoc {soc} en-GB {prefix} frame_rate=30')
-                    expected = LEGACY_PRESET_ENV['balanced'].replace('TOTK_ACQUIRE_SLACK=1',
-                               'TOTK_ACQUIRE_SLACK=' + str(('responsive', 'balanced', 'smoothest').index(latency))) if not own_thirty else PRESET_ENV['balanced']
+                    expected = (ENV_HEADER + '\n'.join(THIRTY) + '\n' + ENV_TAIL if own_thirty
+                                else LEGACY_PRESET_ENV['balanced'].replace(
+                                    'TOTK_ACQUIRE_SLACK=1',
+                                    'TOTK_ACQUIRE_SLACK=' + str(('responsive', 'balanced', 'smoothest').index(latency))))
                     self.assertEqual(thirty[0].replace('|', '\n').encode(), expected.encode())
                     self.assertEqual(self.run_probe(f'latencysoc {soc} frame_rate=30'),
                                      ['true' if own_thirty else 'false'])
                     self.assertEqual(self.run_probe(f'latencyhint {soc} frame_rate=30'),
                                      ['Fixed for 30 fps' if own_thirty else '-'])
-                    for rate, hint in (('40', 'Fixed for 40 fps'), ('60', '-'), ('unlimited', 'Fixed for Unlimited')):
+                    for rate in ('40', '45', '60', 'unlimited'):
+                        eff = (rate if (elite or uncapped)
+                               else ('45' if rate in ('60', 'unlimited') else rate) if mid
+                               else '30')
+                        want_hint = hint_for[eff] if (eff != '30' or own_thirty) else '-'
                         self.assertEqual(self.run_probe(f'envsetsoc {soc} en-GB {prefix} frame_rate=30 frame_rate={rate}'),
                                          self.run_probe(f'envsoc {soc} en-GB {prefix} frame_rate={rate}'))
                         self.assertEqual(self.run_probe(f'envsetsoc {soc} en-GB {prefix} frame_rate=30 frame_rate={rate} frame_rate=30'),
                                          thirty)
-                        self.assertEqual(self.run_probe(f'latencyhint {soc} frame_rate={rate}'), [hint])
+                        self.assertEqual(self.run_probe(f'latencyhint {soc} frame_rate={rate}'), [want_hint])
                     sixty = self.run_probe(f'envsetsoc {soc} en-GB {prefix} frame_rate=30 frame_rate=60')[0]
-                    self.assertIn('TOTK_ACQUIRE_SLACK=' + str(('responsive', 'balanced', 'smoothest').index(latency)) + '|', sixty)
+                    want_slack = str(('responsive', 'balanced', 'smoothest').index(latency)) if (elite or uncapped or (not mid and not own_thirty)) else '0'
+                    self.assertIn('TOTK_ACQUIRE_SLACK=' + want_slack + '|', sixty)
                     self.assertNotIn('TOTK_UNCAPPED_DISPLAY_LOCK', sixty)
                     self.assertEqual(self.run_probe(f'envsetsoc {soc} en-GB {prefix} frame_gen=on frame_gen=off'), thirty)
                     self.assertEqual(self.run_probe(f'latencyhint {soc} frame_gen=on'), ['Set by frame generation'])
@@ -505,11 +548,12 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual([l for l in on_card if not l.startswith('TOTK_DATA_DIR')], primary)
 
     def test_stored_values_are_validated(self):
-        values = self.values(self.run_probe('stored frame_rate=45 overlay=huge sharpness_fsr=101 sharpness_sgsr=-1 '
+        values = self.values(self.run_probe('stored frame_rate=47 overlay=huge sharpness_fsr=101 sharpness_sgsr=-1 '
                                             'game_language=xx unknown=1 aa=smaa')[0])
         self.assertEqual((values['frame_rate'], values['overlay'], values['sharpness_fsr'], values['sharpness_sgsr'],
                           values['game_language'], values['aa']), ('30', 'off', '20', '50', 'auto', 'smaa'))
         self.assertNotIn('unknown', values)
+        self.assertEqual(self.values(self.run_probe('stored frame_rate=45')[0])['frame_rate'], '45')
         self.assertEqual(self.values(self.run_probe('stored frame_rate=60 frame_gen=on')[0])['frame_rate'], '30')
 
     def test_option_rules(self):
@@ -525,17 +569,18 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual((low['frame_rate'], low['frame_gen']), ('40', 'off'))
 
     def test_presets_match_and_apply(self):
-        light, balanced, smooth, sixty, custom, smooth_any_latency, screen_free, medium_light = self.run_probe(
+        light, balanced, default_custom, smooth, sixty, custom, smooth_any_latency, screen_free, medium_light = self.run_probe(
             'preset render_res=960x540',
+            'preset frame_rate=45',
             'preset',
             'preset frame_gen=on render_res=1152x648',
             'preset frame_rate=60',
             'preset frame_rate=60 render_res=960x540',
             'preset frame_gen=on render_res=1152x648 latency=responsive',
-            'preset overlay=full console_mode=docked buttons=xbox sharpness_fsr=80',
+            'preset frame_rate=45 overlay=full console_mode=docked buttons=xbox sharpness_fsr=80',
             'preset render_res=960x540 shadows=medium')
-        self.assertEqual((light, balanced, smooth, sixty, custom, smooth_any_latency, screen_free, medium_light),
-                         ('light', 'balanced', 'smooth', '60fps', 'custom', 'smooth', 'balanced', 'custom'))
+        self.assertEqual((light, balanced, default_custom, smooth, sixty, custom, smooth_any_latency, screen_free, medium_light),
+                         ('light', 'balanced', 'custom', 'smooth', '60fps', 'custom', 'smooth', 'balanced', 'custom'))
         applied = self.values(self.run_probe('apply smooth frame_rate=60 latency=responsive overlay=full sharpness_fsr=80 upscaler=fsr')[0])
         self.assertEqual({k: applied[k] for k in ('frame_rate', 'frame_gen', 'render_res', 'upscaler', 'aa', 'shadows')},
                          {'frame_rate': '30', 'frame_gen': 'on', 'render_res': '1152x648', 'upscaler': 'off', 'aa': 'fxaa', 'shadows': 'high'})
@@ -589,24 +634,51 @@ class SettingsTests(unittest.TestCase):
                          [elite, elite, gen2, gen2, gen2, gen4, gen4, gen4])
         # case, blanks and a suffix after '-' or a space are tolerated
         self.assertEqual(self.profile('qcs8550', '  SM8750-AB', 'CQ7790S v2'), [gen2, elite, gen4])
-        # everything else is untested: Light without the badge, SM8650 included; never a substring match
-        untested = ('light', 'false', 'null')
-        self.assertEqual(self.profile('SM8650', 'SM8725', 'XSM8550', 'SM85500', 'CQ8725', 'QCS8550A', 'Tensor G3', 'unknown', '-'),
-                         [untested] * 9)
+        # non-Elite SD 8 Gen 1-5 tokens get balanced (45 fps) without the tested badge; everything else gets light (30 fps)
+        untested_45 = ('balanced', 'false', 'null')
+        untested_30 = ('light', 'false', 'null')
+        self.assertEqual(self.profile('SM8650', 'SM8725', 'CQ8725'), [untested_45] * 3)
+        self.assertEqual(self.profile('XSM8550', 'SM85500', 'QCS8550A', 'Tensor G3', 'unknown', '-'),
+                         [untested_30] * 6)
+
+    def test_soc_fps_caps(self):
+        # Snapdragon 8 Elite class keeps 60 fps and unlimited.
+        for soc in ('SM8750', 'CQ8725S'):
+            with self.subTest(soc=soc):
+                self.assertIn('TOTK_GPU_TIME=hardware', self.env(soc=soc, frame_rate='60', gpu_feed='off'))
+                self.assertIn('TOTK_UNCAPPED_HZ=120', self.env(soc=soc, frame_rate='unlimited', gpu_feed='off'))
+                self.assertIn('TOTK_UNCAPPED_HZ=45', self.env(soc=soc, frame_rate='45', gpu_feed='off'))
+        # Non-Elite Snapdragon 8 Gen 1/2/3/3s/4/5+ cap at 45 fps.
+        for soc in ('SM8450', 'SM8475', 'SM8550', 'QCS8550', 'SM8635', 'SM8650', 'SM8735', 'SM8850'):
+            with self.subTest(soc=soc):
+                for requested in ('45', '60', 'unlimited'):
+                    env = self.env(soc=soc, frame_rate=requested, gpu_feed='off')
+                    self.assertIn('TOTK_UNCAPPED=1', env)
+                    self.assertIn('TOTK_UNCAPPED_HZ=45', env)
+                self.assertIn('TOTK_UNCAPPED_HZ=40', self.env(soc=soc, frame_rate='40', gpu_feed='off'))
+        # Below Snapdragon 8 Gen 1 (SD 7 series, SD 888, Tensor, unknown) cap at 30 fps.
+        for soc in ('SM8350', 'SM7750', 'CQ7790S', 'SM7675', 'Tensor-G3', 'unknown'):
+            with self.subTest(soc=soc):
+                for requested in ('30', '40', '45', '60', 'unlimited'):
+                    env = self.env(soc=soc, frame_rate=requested, gpu_feed='off')
+                    self.assertNotIn('TOTK_UNCAPPED_HZ=40', env)
+                    self.assertNotIn('TOTK_UNCAPPED_HZ=45', env)
+                    self.assertNotIn('TOTK_UNCAPPED_HZ=120', env)
+                    self.assertNotIn('TOTK_GPU_TIME=hardware', env)
 
     def test_first_run_uses_profile_and_chip_gpu_feed_default(self):
-        odin, thor, duo, unknown, none = map(self.values, self.run_probe(
-            'first CQ8725S', 'first QCS8550', 'first CQ7790S', 'first SM8650', 'first'))
+        odin, thor, duo, gen3, unknown, none = map(self.values, self.run_probe(
+            'first CQ8725S', 'first QCS8550', 'first CQ7790S', 'first SM8650', 'first unknown', 'first'))
         experiments_off = {'frame_gen': 'off', 'upscaler': 'off', 'native_hud': 'off'}
-        for values in (odin, thor, duo, unknown, none):
+        for values in (odin, thor, duo, gen3, unknown, none):
             self.assertEqual({k: values[k] for k in experiments_off}, experiments_off)
-        self.assertEqual(self.run_probe(*('preset ' + ' '.join(f'{k}={v}' for k, v in v.items()) for v in (odin, thor, duo, unknown, none))),
-                         ['60fps', 'balanced', 'light', 'light', 'light'])
+        self.assertEqual(self.run_probe(*('preset ' + ' '.join(f'{k}={v}' for k, v in v.items()) for v in (odin, thor, duo, gen3, unknown, none))),
+                         ['60fps', 'balanced', 'light', 'balanced', 'light', 'light'])
         # the approved Duo profile: 540p scene, full shadows (no TOTK_SHADOW_RES), balanced latency
         self.assertEqual((duo['render_res'], duo['shadows'], duo['latency']), ('960x540', 'high', 'balanced'))
         # the device-tested Odin profile: FPS60 with hardware GPU time and the GPU feed pair
         self.assertEqual(odin['gpu_feed'], 'on')
-        self.assertTrue(all(v['gpu_feed'] == 'off' for v in (thor, duo, unknown, none)))
+        self.assertTrue(all(v['gpu_feed'] == 'off' for v in (thor, duo, gen3, unknown, none)))
         sixty = self.env(soc='CQ8725S', **{k: odin[k] for k in ('frame_rate', 'frame_gen', 'render_res', 'latency', 'gpu_feed', 'upscaler', 'aa', 'shadows')})
         self.assertEqual(sixty[:6], ['TOTK_FPS60=1', 'TOTK_GPU_TIME=hardware', 'TOTK_FPS60_HYSTERESIS=1', 'TOTK_FRAME_LAG=1', *GPU_FEED])
         self.assertFalse(any(l.startswith(('TOTK_FRAMEGEN', 'TOTK_SHADOW_RES', 'TOTK_RENDER_RES')) for l in sixty))
@@ -657,7 +729,9 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(first['gpu_feed'], default)
         picture = self.values(self.run_probe('defaults picture CQ7790S gpu_feed=on')[0])
         self.assertEqual(picture['gpu_feed'], 'on')  # only Performance resets the chip default
-        unknown = self.values(self.run_probe('defaults performance SM8650 frame_rate=60')[0])
+        gen3 = self.values(self.run_probe('defaults performance SM8650 frame_rate=60')[0])
+        self.assertEqual((gen3['frame_rate'], gen3['render_res'], gen3['gpu_feed']), ('45', 'game', 'off'))
+        unknown = self.values(self.run_probe('defaults performance unknown frame_rate=60')[0])
         self.assertEqual((unknown['frame_rate'], unknown['render_res'], unknown['gpu_feed']), ('30', '960x540', 'off'))
 
 

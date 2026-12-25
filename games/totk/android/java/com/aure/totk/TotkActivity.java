@@ -200,9 +200,26 @@ public final class TotkActivity extends NativeActivity {
         getIntent().removeExtra("com.aure.totk.MODS_VANILLA_ONCE");
         return vanilla;
     }
+    private void applyFullscreenCutout() {
+        android.view.Window w = getWindow();
+        if (w == null) return;
+        WindowManager.LayoutParams lp = w.getAttributes();
+        if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            w.setAttributes(lp);
+        }
+        w.setDecorFitsSystemWindows(false);
+        w.getDecorView();
+        android.view.WindowInsetsController ic = w.getInsetsController();
+        if (ic != null) {
+            ic.hide(android.view.WindowInsets.Type.statusBars() | android.view.WindowInsets.Type.navigationBars());
+            ic.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        }
+    }
     @Override protected void onCreate(Bundle state) {
         ExitNotice.attach(this);
         super.onCreate(state);
+        applyFullscreenCutout();
         touch = new com.aure.totk.touch.TouchOverlay(this);
         modMenu = new com.aure.totk.modmenu.ModMenuOverlay(this);
         touch.setModHook(this::toggleModMenu);
@@ -356,6 +373,7 @@ public final class TotkActivity extends NativeActivity {
     }
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (focused) applyFullscreenCutout();
         // Quickstep can leave the live recents tile RESUMED. On one display,
         // focus loss must pause too, and focus return need not call onResume.
         // Never apply that policy to multi-resume on a second display.

@@ -765,19 +765,39 @@ static void patch_far_clamp(Module *m){
  * +0x6834fc and passes +0x683500 before either is published (+0x683504.. metadata, +0x68362c descriptor
  * count, then the split-distance loop up to count-1). Cap both coherently there: w6 is dead until the replayed
  * original mov, and NZCV is redefined by the cmp at +0x683518 before its csel reads it. */
+static int verify_render_sites_optional(Module *m,const char *name,const Patch *sites,size_t count,uint32_t *words,const char *sha256){
+    for(size_t i=0;i<count;i++)
+        if(sites[i].off>m->text_end||m->text_end-sites[i].off<4||
+           sites[i].off>m->size||m->size-sites[i].off<4){
+            patch_refuse(name,"site outside text");return 0;
+        }
+    if(!code_guard(m,&sites[0].off,count,sizeof *sites,words,sha256)){
+        fprintf(stderr,"[totk] optional renderer patch %s main+%#llx (%zu sites): unexpected instructions\n",
+                name,(unsigned long long)sites[0].off,count);
+        patch_refuse(name,"original instruction mismatch");return 0;
+    }
+#if TARGET_OS_IPHONE
+    patch_refuse(name,"optional renderer patches require writable code");return 0;
+#else
+    return 1;
+#endif
+}
 static void patch_shadow_cascades(Module *m){
     const char *e=getenv("TOTK_SHADOW_CASCADES");
     if(!e||!*e||!strcmp(e,"0"))return;
-    if(strlen(e)!=1||e[0]<'1'||e[0]>'3')runtime_fail("TOTK_SHADOW_CASCADES must be 0 (unchanged), 1, 2 or 3");
+    if(strlen(e)!=1||e[0]<'1'||e[0]>'3'){patch_refuse("shadow-cascades","expected 0..3");return;}
     unsigned n=(unsigned)(e[0]-'0');
+    if(!patch_module_valid(m)){patch_refuse("shadow-cascades","invalid module bounds");return;}
     uint64_t stub=((m->text_end+15)&~15ULL)+176;
     const Patch sites[]={ MOD_BUILTIN_CASCADES(MOD_PATCH_ROW) };
     enum { CODE_WORDS=7 };
     if(stub>m->size||CODE_WORDS*4>m->size-stub||
-       stub+CODE_WORDS*4>((m->text_end+0xfff)&~0xfffULL))
-        runtime_fail("1.4.3 shadow-cascade veneer layout");
+       stub+CODE_WORDS*4>((m->text_end+0xfff)&~0xfffULL)||
+       !patch_refs_fit(m,SITES(sites),stub,CODE_WORDS*4,0)){
+        patch_refuse("shadow-cascades","veneer layout/range");return;
+    }
     uint32_t orig[sizeof sites/sizeof *sites];
-    verify_render_sites(m,sites,sizeof sites/sizeof *sites,orig,"b62bb58073d00daa93e9cc57d25aa6ec65cfa3abd023a815bcd951f3e9fa6541");
+    if(!verify_render_sites_optional(m,"shadow-cascades",sites,sizeof sites/sizeof *sites,orig,"b62bb58073d00daa93e9cc57d25aa6ec65cfa3abd023a815bcd951f3e9fa6541"))return;
     uint32_t code[CODE_WORDS]={
         0x52800006|(n<<5),       /* mov w6,#N */
         0x6b0601ff,              /* cmp w15,w6 */
@@ -788,8 +808,9 @@ static void patch_shadow_cascades(Module *m){
         branch(stub+24,0x683504),
     };
     uint32_t jump=branch(0x683500,stub);
-    for(size_t i=0;i<sizeof code;i++)if(m->base[stub+i])
-        runtime_fail("1.4.3 shadow-cascade veneer padding not empty");
+    for(size_t i=0;i<sizeof code;i++)if(m->base[stub+i]){
+        patch_refuse("shadow-cascades","veneer padding not empty");return;
+    }
     memcpy(m->base+stub,code,sizeof code);
     memcpy(m->base+0x683500,&jump,4);
     fprintf(stderr,"[totk] 1.4.3 TOTK_SHADOW_CASCADES=%u applied: configured and active directional cascades capped at %u, main+0x683500 %08x -> %08x, veneer +%#llx; check far-shadow coverage visually\n",
@@ -805,15 +826,18 @@ static void patch_point_shadows(Module *m){
     const char *e=getenv("TOTK_POINT_SHADOWS");
     if(!e||!*e)return;
     char *end;long n=strtol(e,&end,10);
-    if(end==e||*end||n<0||n>64)runtime_fail("TOTK_POINT_SHADOWS must be unset or 0..64 (budget cap; 0 is a diagnostic)");
+    if(end==e||*end||n<0||n>64){patch_refuse("point-shadows","expected 0..64");return;}
+    if(!patch_module_valid(m)){patch_refuse("point-shadows","invalid module bounds");return;}
     uint64_t stub=((m->text_end+15)&~15ULL)+208;
     const Patch sites[]={ MOD_BUILTIN_POINT(MOD_PATCH_ROW) };
     enum { CODE_WORDS=5 };
     if(stub>m->size||CODE_WORDS*4>m->size-stub||
-       stub+CODE_WORDS*4>((m->text_end+0xfff)&~0xfffULL))
-        runtime_fail("1.4.3 point-shadow veneer layout");
+       stub+CODE_WORDS*4>((m->text_end+0xfff)&~0xfffULL)||
+       !patch_refs_fit(m,SITES(sites),stub,CODE_WORDS*4,0)){
+        patch_refuse("point-shadows","veneer layout/range");return;
+    }
     uint32_t orig[sizeof sites/sizeof *sites];
-    verify_render_sites(m,sites,sizeof sites/sizeof *sites,orig,"bcc839fc979a4cc351a043f9050e56816c9364bb871d50953d740d14b2bcc78a");
+    if(!verify_render_sites_optional(m,"point-shadows",sites,sizeof sites/sizeof *sites,orig,"bcc839fc979a4cc351a043f9050e56816c9364bb871d50953d740d14b2bcc78a"))return;
     uint32_t code[CODE_WORDS]={
         orig[1],                 /* the original ldr w1,[x0] */
         0x52800009|((uint32_t)n<<5), /* mov w9,#N */
@@ -822,8 +846,9 @@ static void patch_point_shadows(Module *m){
         branch(stub+16,0xb866b8),
     };
     uint32_t jump=branch(0xb866b4,stub);
-    for(size_t i=0;i<sizeof code;i++)if(m->base[stub+i])
-        runtime_fail("1.4.3 point-shadow veneer padding not empty");
+    for(size_t i=0;i<sizeof code;i++)if(m->base[stub+i]){
+        patch_refuse("point-shadows","veneer padding not empty");return;
+    }
     memcpy(m->base+stub,code,sizeof code);
     memcpy(m->base+0xb866b4,&jump,4);
     fprintf(stderr,"[totk] 1.4.3 TOTK_POINT_SHADOWS=%ld applied: point-shadow pool budget=min(original,%ld), main+0xb866b4 %08x -> %08x, veneer +%#llx%s\n",

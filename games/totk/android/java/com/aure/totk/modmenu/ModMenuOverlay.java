@@ -238,6 +238,7 @@ public final class ModMenuOverlay {
                 PixelFormat.TRANSLUCENT);
         lp.token = decor.getWindowToken();
         lp.gravity = Gravity.CENTER;
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         try {
             wm.addView(scrimRoot, lp);
             panelAttached = true;
@@ -455,9 +456,9 @@ public final class ModMenuOverlay {
     private void showBanner(String message, boolean warn) {
         if (statusBanner == null) return;
         statusBanner.setText(message != null ? message : "");
-        statusBanner.setTextColor(warn ? COL_WARN : COL_MUTED);
+        statusBanner.setTextColor(warn ? COL_WARN : 0xFFB8F5A6);
         if (statusDot != null) {
-            statusDot.setBackground(roundRect(warn ? COL_WARN : COL_TEAL, 0, 0, 4, 4, 4, 4));
+            statusDot.setBackground(roundRect(warn ? COL_WARN : 0xFF8BE28B, 0, 0, 4, 4, 4, 4));
         }
     }
 
@@ -902,9 +903,10 @@ public final class ModMenuOverlay {
         playerRows.clear();
         playerScroll = new ScrollView(activity);
         playerScroll.setFillViewport(true);
+        playerScroll.setClipToPadding(false);
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(px(4), px(2), px(4), px(8));
+        body.setPadding(px(4), px(2), px(4), px(18));
 
         final ModMenuBridge.LocksState locks = bridge.currentLocks();
         final ModMenuBridge.TweaksState tweaks = bridge.currentTweaks();
@@ -1138,35 +1140,35 @@ public final class ModMenuOverlay {
                 "Unlock Armor Pack (76 pieces)",
                 "Adds missing armor pieces in default undyed color. Skips pieces you already own.",
                 "Apply",
-                () -> runBridgeAction(() -> bridge.grantPack("armor")));
+                () -> bridge.grantPack("armor"));
         playerRows.add(pArmor); body.addView(pArmor);
 
         View pMats = makeActionRow(
                 "Fill Materials (251 items)",
                 "Sets materials to at least x970 (Zonaite & Large Zonaite to x909,990).",
                 "Fill",
-                () -> runBridgeAction(() -> bridge.grantPack("materials")));
+                () -> bridge.grantPack("materials"));
         playerRows.add(pMats); body.addView(pMats);
 
         View pZonai = makeActionRow(
                 "Fill Zonai Devices (26 capsules)",
                 "Sets all 26 Zonai device capsules to at least x970.",
                 "Fill",
-                () -> runBridgeAction(() -> bridge.grantPack("zonai")));
+                () -> bridge.grantPack("zonai"));
         playerRows.add(pZonai); body.addView(pZonai);
 
         View pKeys = makeActionRow(
                 "Grant 3 Key Items Only",
                 "Korok Seeds x800, Crystallized Charges x909,990, Bubbul Gems x970. All other key items untouched.",
                 "Grant",
-                () -> runBridgeAction(() -> bridge.grantPack("keyitems")));
+                () -> bridge.grantPack("keyitems"));
         playerRows.add(pKeys); body.addView(pKeys);
 
         View pMap = makeActionRow(
                 "Unlock Map, Depths & Boss Arenas",
                 "Opens 152 Shrines (preserves cleared), 120 Depths Lightroots (lights up the Depths), 15 Towers, 32 Chasms, 21 Underground regions, Coliseums & boss arena labels. No Koroks or boss defeats.",
                 "Unlock",
-                () -> runBridgeAction(() -> bridge.grantPack("map")));
+                () -> bridge.grantPack("map"));
         playerRows.add(pMap); body.addView(pMap);
 
         // Read-only Map & Teleport Locations Note
@@ -1327,11 +1329,14 @@ public final class ModMenuOverlay {
         }
     }
 
-    private View makeActionRow(String title, String desc, String buttonLabel, Runnable onClick) {
+    private View makeActionRow(String title, String desc, String buttonLabel, BridgeAction action) {
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackground(roundRect(0x28101712, COL_BORDER_DIM, 0.6f, 6, 6, 6, 6));
+        android.graphics.drawable.StateListDrawable rowBg = new android.graphics.drawable.StateListDrawable();
+        rowBg.addState(new int[]{android.R.attr.state_pressed}, roundRect(0x55A7BA68, COL_BORDER_GLOW, 1.4f, 6, 6, 6, 6));
+        rowBg.addState(new int[]{}, roundRect(0x28101712, COL_BORDER_DIM, 0.6f, 6, 6, 6, 6));
+        row.setBackground(rowBg);
         row.setPadding(px(10), px(7), px(10), px(7));
         row.setClickable(true);
         row.setFocusable(false);
@@ -1355,22 +1360,59 @@ public final class ModMenuOverlay {
 
         row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView pill = new TextView(activity);
+        final TextView pill = new TextView(activity);
         pill.setText(buttonLabel);
         pill.setTextColor(COL_TEXT);
         pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         pill.setTypeface(Typeface.DEFAULT_BOLD);
         pill.setGravity(Gravity.CENTER);
+        pill.setMinWidth(px(68));
         pill.setPadding(px(12), px(6), px(12), px(6));
-        pill.setBackground(roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.0f, 5, 5, 5, 5));
+        android.graphics.drawable.StateListDrawable pillBg = new android.graphics.drawable.StateListDrawable();
+        pillBg.addState(new int[]{android.R.attr.state_pressed}, roundRect(0xFF4F7A42, 0xFFC7FF9E, 1.5f, 5, 5, 5, 5));
+        pillBg.addState(new int[]{}, roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.0f, 5, 5, 5, 5));
+        pill.setBackground(pillBg);
+        pill.setClickable(true);
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         plp.leftMargin = px(8);
         row.addView(pill, plp);
 
-        row.setOnClickListener(v -> {
-            if (onClick != null) onClick.run();
-        });
+        final View.OnClickListener trigger = v -> {
+            if (action == null) return;
+            pill.setText("…");
+            pill.setTextColor(COL_GOLD);
+            pill.setBackground(roundRect(0xFF3E4B28, COL_GOLD, 1.2f, 5, 5, 5, 5));
+            row.animate().alpha(0.75f).setDuration(80).withEndAction(() -> row.animate().alpha(1f).setDuration(120).start()).start();
+            worker.execute(() -> {
+                ModMenuBridge.ActionResult res = action.run();
+                ModMenuBridge.SnapshotState snap = bridge.refreshSnapshot();
+                main.post(() -> {
+                    if (snap != null) lastSnapshot = snap;
+                    showBanner(res.message, !res.ok || res.stubbed);
+                    if (res.ok && !res.stubbed) {
+                        pill.setText("✓ Done");
+                        pill.setTextColor(0xFF0E1D0C);
+                        pill.setBackground(roundRect(0xFF9BF08E, 0xFFD9FFCC, 1.4f, 5, 5, 5, 5));
+                    } else {
+                        pill.setText("✕ Retry");
+                        pill.setTextColor(0xFF2B1205);
+                        pill.setBackground(roundRect(0xFFFFB074, 0xFFFFD6B0, 1.4f, 5, 5, 5, 5));
+                    }
+                    main.postDelayed(() -> {
+                        pill.setText(buttonLabel);
+                        pill.setTextColor(COL_TEXT);
+                        android.graphics.drawable.StateListDrawable resetBg = new android.graphics.drawable.StateListDrawable();
+                        resetBg.addState(new int[]{android.R.attr.state_pressed}, roundRect(0xFF4F7A42, 0xFFC7FF9E, 1.5f, 5, 5, 5, 5));
+                        resetBg.addState(new int[]{}, roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.0f, 5, 5, 5, 5));
+                        pill.setBackground(resetBg);
+                    }, 2200L);
+                });
+            });
+        };
+        row.setOnClickListener(trigger);
+        pill.setOnClickListener(trigger);
+
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.bottomMargin = px(5);

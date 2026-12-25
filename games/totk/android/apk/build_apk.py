@@ -92,12 +92,12 @@ def xml_ids(with_icons):
     return {name: 0x7f000000 | type_id << 16 | i for i, name in enumerate(XML_NAMES)}
 
 # ---------- binary XML (the format aapt writes) ----------
-T_REFERENCE, T_STRING, T_INT_DEC, T_INT_HEX, T_BOOL = 0x01, 0x03, 0x10, 0x11, 0x12
+T_REFERENCE, T_STRING, T_FLOAT, T_INT_DEC, T_INT_HEX, T_BOOL = 0x01, 0x03, 0x04, 0x10, 0x11, 0x12
 
 
 def manifest_tree(package, label, version_code, version_name, min_sdk, target_sdk, icon=None, *, round_icon=None, release=False,
                   backup=None):
-    """(tag, [(ns?, name, kind, value)], children); kind: 'str', 'int', 'hex', 'bool', 'ref'. backup: xml_ids() (the
+    """(tag, [(ns?, name, kind, value)], children); kind: 'str', 'int', 'hex', 'bool', 'ref', 'float'. backup: xml_ids() (the
     dataExtractionRules / fullBackupContent resources), or None for no rules."""
     A = True   # attribute in the android namespace
     return ('manifest', [(False, 'package', 'str', package), (A, 'versionCode', 'int', version_code), (A, 'versionName', 'str', version_name)], [
@@ -115,6 +115,7 @@ def manifest_tree(package, label, version_code, version_name, min_sdk, target_sd
                              (A, 'fullBackupContent', 'ref', backup['backup_rules'])] if backup else [])
                          + ([(A, 'icon', 'ref', icon)] if icon is not None else [])
                          + ([(A, 'roundIcon', 'ref', round_icon)] if round_icon is not None else []), [
+            ('meta-data', [(A, 'name', 'str', 'android.max_aspect'), (A, 'value', 'float', 2.4)], []),
             ('activity', [(A, 'name', 'str', SETUP_ACTIVITY), (A, 'label', 'str', label), (A, 'exported', 'bool', True),
                           (A, 'process', 'str', SETUP_PROCESS), (A, 'launchMode', 'int', SINGLE_TOP), (A, 'relinquishTaskIdentity', 'bool', True),
                           (A, 'screenOrientation', 'int', SENSOR_LANDSCAPE),
@@ -189,6 +190,7 @@ def binary_xml(tree):
             elif kind == 'int': dtype, d = T_INT_DEC, value
             elif kind == 'hex': dtype, d = T_INT_HEX, value
             elif kind == 'bool': dtype, d = T_BOOL, 0xffffffff if value else 0
+            elif kind == 'float': dtype, d = T_FLOAT, struct.unpack('<I', struct.pack('<f', float(value)))[0]
             elif kind == 'ref': dtype, d = T_REFERENCE, value
             else: raise ValueError(kind)
             key = ATTR[name] if ns else 0x7fffffff   # aapt order: by resource id, plain attributes last

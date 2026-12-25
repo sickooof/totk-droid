@@ -180,9 +180,10 @@ final class Strings {
     static final String LOCKED_FRAMEGEN = "Set by frame generation";
     static String latencyConstraint(Settings settings) {
         if ("on".equals(settings.get("frame_gen"))) return LOCKED_FRAMEGEN;
-        switch (settings.get("frame_rate")) {
+        switch (settings.effectiveRate()) {
             case "30": return "Fixed for 30 fps";
             case "40": return "Fixed for 40 fps";
+            case "45": return "Fixed for 45 fps";
             case "unlimited": return "Fixed for Unlimited";
             default: return LOCKED_FRAMEGEN;
         }
@@ -204,7 +205,7 @@ final class Strings {
     static String presetCaption(String preset) {
         switch (preset) {
             case "light": return "30 fps · 960 × 540";
-            case "balanced": return "30 fps · game size";
+            case "balanced": return "45 fps · game size";
             case "smooth": return "30 → 60 generated";
             case "60fps": return "60 fps · game size";
             default: return "your own mix";
@@ -214,7 +215,7 @@ final class Strings {
         switch (preset) {
             case "light": return "For lighter GPUs: the game runs at 30 fps and draws its 3D scene at 960 × 540 with full shadows. "
                     + "The coolest and longest-lasting choice.";
-            case "balanced": return "The game as it was made: 30 fps at the game's own resolution with full shadows.";
+            case "balanced": return "Up to 45 fps at the game's own resolution with full shadows (capped at 45 fps on non-Elite Snapdragon 8 Gen 1–5 chips, 30 fps below).";
             case "smooth": return "The game runs at 30 fps and frame generation adds an in-between picture, so the screen shows 60. "
                     + "The 3D scene is drawn at 1152 × 648 to leave room for it.";
             case "60fps": return "The game itself runs at 60 fps at its own resolution. "
@@ -238,7 +239,8 @@ final class Strings {
             case "shadow_cascades": return "Shadow cascades";
             case "point_shadows": return "Point-light shadows";
             case "far_clamp": return "Draw distance clamp";
-            case "color_preset": return "Color & shader preset";
+            case "color_preset": return "Color preset";
+            case "shader_preset": return "Shader preset";
             case "console_mode": return "Console mode";
             case "aspect_ratio": return "Aspect ratio";
             case "native_hud": return "Native HUD";
@@ -268,7 +270,8 @@ final class Strings {
             case "shadow_cascades": return "Fewer cuts CPU shadow draw work (3 is subtle)";
             case "point_shadows": return "Caps torch/lamp shadow passes in caves & Depths";
             case "far_clamp": return "Caps far render plane to cut distant CPU draws";
-            case "color_preset": return "Graded · HDR Vibrance · Clarity 2.0 (lightweight)";
+            case "color_preset": return "Graded (Moody + Fog) · HDR Vibrance";
+            case "shader_preset": return "Clarity 2.0 · Vivid · Clarity (lightweight)";
             case "console_mode": return "Docked uses the game's larger TV resolution";
             case "native_hud": return "Draws menus and text at the panel's own resolution";
             case "overlay": return "Frame rate and frame time while you play";
@@ -288,7 +291,9 @@ final class Strings {
                     + "on Snapdragon 7 Gen 4-class chips, it uses its own clock with fixed presentation timing and latency. "
                     + "40 fps is a middle ground: Smoothest on 120 Hz displays; on 60 Hz it is uneven. "
                     + "The app requests 120 Hz but cannot override your display settings. "
-                    + "40, 60 and Unlimited turn frame generation off. 60 fps doubles the work for the processor and GPU; busy areas may drop below it. "
+                    + "45 fps is the cap for non-Elite Snapdragon 8 Gen 1/2/3/3s/4/5 chips (no 30 fps slot snap). "
+                    + "Chips below Snapdragon 8 Gen 1 (7 series and others) are capped at 30 fps; Snapdragon 8 Elite allows 60 fps / Unlimited. "
+                    + "40, 45, 60 and Unlimited turn frame generation off. 60 fps doubles the work for the processor and GPU; busy areas may drop below it. "
                     + "Unlimited lets the frame rate vary up to the game clock's 120 fps safety ceiling. It may run hotter and use more battery, "
                     + "and is best with a high-refresh screen. The app requests the display's highest supported refresh rate; Android may keep a lower mode.";
             case "frame_gen": return "Draws an in-between picture from two real frames, so the screen updates 60 times a second while "
@@ -319,9 +324,10 @@ final class Strings {
                     + "per frame. Lower values reduce CPU draw overhead in shrines, towns, and the Depths. Applies next launch.";
             case "far_clamp": return "Caps the graphics camera's far render plane (in metres) without changing physics, gameplay, or FOV. "
                     + "Lower values reduce distant world draw calls and improve worst-case FPS, at the cost of earlier horizon clipping. Applies next launch.";
-            case "color_preset": return "Lightweight single-pass color grading and tonemapping inspired by NX Optimizer / UltraCam "
-                    + "(no ray tracing, reflections, or heavy ambient occlusion). Runs inside the final present shader with negligible "
-                    + "GPU cost (~0.1–0.2 ms). Applies next launch.";
+            case "color_preset": return "Single-pass color grading and tonemapping inspired by NX Optimizer (no ray tracing, reflections, "
+                    + "or heavy ambient occlusion). Can be combined with Shader preset in the same pass (~0.1 ms). Applies next launch.";
+            case "shader_preset": return "Single-pass Clarity 2.0 contrast and de-haze shader preset inspired by NX Optimizer. "
+                    + "Runs independently or stacked with Color preset in the final present shader (~0.1 ms). Applies next launch.";
             case "console_mode": return "Handheld runs the game as on a Switch held in your hands. Docked makes it believe it is "
                     + "connected to a TV: it draws at its larger docked resolution and needs more GPU time.";
             case "native_hud": return "Draws the game's menus, map and text at the screen's own resolution instead of enlarging them "
@@ -362,6 +368,10 @@ final class Strings {
                 switch (value) {
                     case "graded": return "Graded (Moody + Fog)";
                     case "hdr_vibrance": return "HDR Vibrance";
+                    default: return "Off";
+                }
+            case "shader_preset":
+                switch (value) {
                     case "clarity_vivid": return "Clarity 2.0 · Vivid";
                     case "clarity": return "Clarity 2.0 · Clarity";
                     default: return "Off";

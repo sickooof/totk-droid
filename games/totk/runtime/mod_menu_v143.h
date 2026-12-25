@@ -515,13 +515,26 @@ static int mm_pack_unlock_armor(uint64_t g, uint32_t part, char *msg, size_t msg
             uint32_t def_col = MM_ARMOR_DEFAULT_COLOR;
             mm_wr(color_data + (uint64_t)(base + slot) * 4u, &def_col, 4);
         }
+        /* Mirror into the opposite double-buffer partition so swaps/reloads keep the new piece. */
+        uint32_t alt_base = (1u - part) * slots;
+        char alt_cur[64];
+        uint64_t alt_buf = 0;
+        int32_t alt_cap = 0;
+        if (mm_read_strarr_slot(names_data, alt_base + slot, alt_cur, &alt_buf, &alt_cap) &&
+            (alt_cur[0] == '\0' || !strcmp(alt_cur, "None")) && (size_t)alt_cap > alen) {
+            mm_wr(alt_buf, zbuf, alen + 1);
+            if (has_color) {
+                uint32_t def_col = MM_ARMOR_DEFAULT_COLOR;
+                mm_wr(color_data + (uint64_t)(alt_base + slot) * 4u, &def_col, 4);
+            }
+        }
         snprintf(existing[slot], sizeof existing[slot], "%s", actor);
         added++;
     }
     if (full) {
         snprintf(msg, msg_sz, "Armor: +%u added, %u owned (pouch full)", (unsigned)added, (unsigned)owned);
     } else {
-        snprintf(msg, msg_sz, "Armor: +%u added (%u already owned). Save in-game!", (unsigned)added, (unsigned)owned);
+        snprintf(msg, msg_sz, "Armor: +%u added (%u already owned). Save & reload!", (unsigned)added, (unsigned)owned);
     }
     return added > 0 || owned > 0;
 }
@@ -542,6 +555,7 @@ static int mm_pack_set_stack_cat(
     }
 
     const uint32_t base = part * slots;
+    const uint32_t alt_base = (1u - part) * slots;
     char existing[255][64];
     int free_slots[255];
     uint32_t free_n = 0;
@@ -572,6 +586,13 @@ static int mm_pack_set_stack_cat(
             if (mm_rd(saddr, &cur_stock, 4) && cur_stock < target) {
                 if (mm_wr(saddr, &target, 4)) updated++;
             }
+            char alt_cur[64];
+            if (mm_read_strarr_slot(names_data, alt_base + (uint32_t)found_idx, alt_cur, NULL, NULL) &&
+                !strcmp(alt_cur, actor)) {
+                int32_t alt_stock = 0;
+                uint64_t aaddr = stock_data + (uint64_t)(alt_base + (uint32_t)found_idx) * 4u;
+                if (mm_rd(aaddr, &alt_stock, 4) && alt_stock < target) mm_wr(aaddr, &target, 4);
+            }
             continue;
         }
         if (fi >= free_n) { skipped_full++; continue; }
@@ -585,6 +606,15 @@ static int mm_pack_set_stack_cat(
         memcpy(zbuf, actor, alen + 1);
         if (!mm_wr(buf, zbuf, alen + 1)) continue;
         mm_wr(stock_data + (uint64_t)(base + slot) * 4u, &target, 4);
+        /* Mirror new slot into the opposite partition as well. */
+        char alt_cur[64];
+        uint64_t alt_buf = 0;
+        int32_t alt_cap = 0;
+        if (mm_read_strarr_slot(names_data, alt_base + slot, alt_cur, &alt_buf, &alt_cap) &&
+            (alt_cur[0] == '\0' || !strcmp(alt_cur, "None")) && (size_t)alt_cap > alen) {
+            mm_wr(alt_buf, zbuf, alen + 1);
+            mm_wr(stock_data + (uint64_t)(alt_base + slot) * 4u, &target, 4);
+        }
         snprintf(existing[slot], sizeof existing[slot], "%s", actor);
         added++;
     }
@@ -592,7 +622,7 @@ static int mm_pack_set_stack_cat(
         snprintf(msg, msg_sz, "%s: +%u added, %u raised (%u no slot)",
                  label, (unsigned)added, (unsigned)updated, (unsigned)skipped_full);
     } else {
-        snprintf(msg, msg_sz, "%s: +%u added, %u raised. Save in-game!",
+        snprintf(msg, msg_sz, "%s: +%u added, %u raised. Save & reload!",
                  label, (unsigned)added, (unsigned)updated);
     }
     return 1;
@@ -865,13 +895,13 @@ static void mod_menu_tick(uintptr_t main_base, uint64_t frame) {
     mm_sync_glider_speed(fast_glide && runtime_android_button_a_held());
 
     if (!bat && !hp && !gloom && !dur) return;
-    if ((frame % 3u) != 0u) return;
+    if ((frame % 10u) != 0u) return;
 
     int pause_menu = 1;
     if (!mm_world_settled(main_base, frame, &pause_menu)) return;
 
     if (bat && !pause_menu) {
-        unsigned bat_period = mc_flag_supported(MC_FLAG_BATTERY) ? 30u : 3u;
+        unsigned bat_period = mc_flag_supported(MC_FLAG_BATTERY) ? 30u : 10u;
         if ((frame % bat_period) == 0u) mm_tick_battery_refill(main_base);
     }
     if (hp || gloom) mm_tick_life_and_gloom(main_base, hp, gloom);
@@ -900,11 +930,7 @@ static int mm_dispatch_req(int kind, int delta, int set_max, const char *cat, co
 
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_nsec += 400 * 1000000L;
-    if (ts.tv_nsec >= 1000000000L) {
-        ts.tv_sec += 1;
-        ts.tv_nsec -= 1000000000L;
-    }
+    ts.tv_sec += 2; /* Allow enough headroom for large bulk packs (armor/materials/map) at 15-30 fps. */
     while (!g_mod_req.done) {
         if (pthread_cond_timedwait(&g_mod_cv, &g_mod_mu, &ts) == ETIMEDOUT) break;
     }

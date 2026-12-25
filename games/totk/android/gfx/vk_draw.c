@@ -9066,24 +9066,35 @@ static int pres_ahb_prepare(pres_ahb *a, uint32_t w, uint32_t h, int ubwc) {
     } else if (a->ahb_import) pres_ahb_free(a);
     return pres_ahb_alloc(a,w,h);
 }
-static int pres_grade_mode(void) {
+static int pres_color_mode(void) {
     static int cached = -1;
     if (cached >= 0) return cached;
     const char *e = getenv("TOTK_COLOR_PRESET");
     if (!e || !*e || !strcmp(e, "off")) cached = 0;
     else if (!strcmp(e, "graded")) cached = 1;
     else if (!strcmp(e, "hdr_vibrance")) cached = 2;
-    else if (!strcmp(e, "clarity_vivid")) cached = 3;
-    else if (!strcmp(e, "clarity")) cached = 4;
     else cached = 0;
     if (cached) LOGV("window present: color preset=%s (%d)", e, cached);
+    return cached;
+}
+static int pres_shader_mode(void) {
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    const char *e = getenv("TOTK_SHADER_PRESET");
+    if (!e || !*e || !strcmp(e, "off")) cached = 0;
+    else if (!strcmp(e, "clarity_vivid")) cached = 1;
+    else if (!strcmp(e, "clarity")) cached = 2;
+    else cached = 0;
+    if (cached) LOGV("window present: shader preset=%s (%d)", e, cached);
     return cached;
 }
 static int pres_pipeline(unsigned rotation) {
     VkPipeline *pipe = rotation ? g_pres_rotated_pipe : g_pres_pipe;
     VkPipelineLayout *layout = rotation ? &g_pres_rotated_layout : &g_pres_layout;
     if (pipe[0] && pipe[1]) return 1;
-    int grade = pres_grade_mode();
+    int color_mode = pres_color_mode();
+    int shader_mode = pres_shader_mode();
+    int grade = color_mode || shader_mode;
     VkShaderModule modules[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkSamplerCreateInfo sci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR,
         .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -9119,12 +9130,13 @@ static int pres_pipeline(unsigned rotation) {
     const VkDynamicState dynamic[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = dynamic};
     for (int i = 0; i < 2; i++) {
-        int32_t spec_vals[2] = {grade, i};
-        VkSpecializationMapEntry spec_entries[2] = {
+        int32_t spec_vals[3] = {color_mode, shader_mode, i};
+        VkSpecializationMapEntry spec_entries[3] = {
             {0, 0, sizeof(int32_t)},
             {1, sizeof(int32_t), sizeof(int32_t)},
+            {2, 2 * sizeof(int32_t), sizeof(int32_t)},
         };
-        VkSpecializationInfo spec = {.mapEntryCount = 2, .pMapEntries = spec_entries, .dataSize = sizeof spec_vals, .pData = spec_vals};
+        VkSpecializationInfo spec = {.mapEntryCount = 3, .pMapEntries = spec_entries, .dataSize = sizeof spec_vals, .pData = spec_vals};
         VkPipelineShaderStageCreateInfo stages[2] = {
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = modules[0], .pName = "main"},
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = modules[1], .pName = "main",

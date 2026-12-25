@@ -204,7 +204,8 @@ class ManifestTests(unittest.TestCase):
         # One launcher entry: the setup screen; the game is started by it once install.json says playable.
         tags = [t for t, _ in m['all']]
         self.assertEqual(tags.count('intent-filter'), 1)
-        self.assertEqual(m['meta-data'][(A, 'value')], (3, 'totk'))
+        self.assertEqual(by_name(m, 'meta-data', 'android.app.lib_name')[(A, 'value')], (3, 'totk'))
+        self.assertEqual(by_name(m, 'meta-data', 'android.max_aspect')[(A, 'value')][0], 4)
         strings_pool = strings(build_apk.binary_xml(build_apk.manifest_tree(build_apk.PACKAGE, build_apk.LABEL, 1, '1', 33, 33)), 8)
         self.assertFalse(any('kitcatkode' in s or 'bernalr' in s or 'NativeActivity' in s for s in strings_pool))
 

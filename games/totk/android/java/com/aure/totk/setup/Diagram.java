@@ -33,7 +33,7 @@ final class Diagram extends View {
             case "latency": case "audio_latency": case "aa": return 200;
             case "game_language": return 170;
             case "gpu_feed": case "rumble": case "motion":
-            case "shadow_cascades": case "point_shadows": case "far_clamp": case "color_preset":
+            case "shadow_cascades": case "point_shadows": case "far_clamp": case "color_preset": case "shader_preset":
                 return 0;   // text and facts only
             default: return 300;
         }

@@ -10,14 +10,14 @@ import android.content.SharedPreferences;
  * Fling momentum and overlapping fling carry are preserved.
  */
 final class TouchAim {
-    float sensX = 1.60f, sensY = 1.40f, curve = 0.85f, offset = 0.26f,
+    float sensX = 1.45f, sensY = 1.30f, curve = 0.85f, offset = 0.26f,
             smoothMs = 14f, tau = 55f, cutMs = 180f, rampMs = 40f,
             minFling = 550f, backlogMs = 0f, headroom = 1f;
     boolean invertY;
 
     private static final float V0 = 280f;
     private static final float IDLE_HOLD_S = 0.045f; // bridges 60 Hz digitizer gaps on 120 Hz screens during slow Ultrahand drags
-    static final int TUNING_VER = 4;
+    static final int TUNING_VER = 5;
 
     private boolean down, coasting;
     private float accX, accY, vx, vy, v0x, v0y, coastT, idleDownT;
@@ -27,8 +27,8 @@ final class TouchAim {
         if (sp.getInt("aimTuningVer", 1) < TUNING_VER) {
             sp.edit()
                     .putInt("aimTuningVer", TUNING_VER)
-                    .putFloat("sensX", 1.60f)
-                    .putFloat("sensY", 1.40f)
+                    .putFloat("sensX", 1.45f)
+                    .putFloat("sensY", 1.30f)
                     .putFloat("curve", 0.85f)
                     .putFloat("offset", 0.26f)
                     .putFloat("smooth", 14f)
@@ -38,8 +38,8 @@ final class TouchAim {
                     .putFloat("minfling", 550f)
                     .apply();
         }
-        sensX = sp.getFloat("sensX", 1.60f);
-        sensY = sp.getFloat("sensY", 1.40f);
+        sensX = sp.getFloat("sensX", 1.45f);
+        sensY = sp.getFloat("sensY", 1.30f);
         curve = sp.getFloat("curve", 0.85f);
         offset = sp.getFloat("offset", 0.26f);
         smoothMs = sp.getFloat("smooth", 14f);

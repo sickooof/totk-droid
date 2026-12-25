@@ -780,7 +780,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         Theme.init(this);
         Window window = getWindow();
         window.setBackgroundDrawable(new ColorDrawable(Theme.INK));
-        window.getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        window.getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         window.setDecorFitsSystemWindows(false);
         window.getDecorView();  // installs the decor; getInsetsController() is null-unsafe before that
         WindowInsetsController bars = window.getInsetsController();
@@ -1419,14 +1419,14 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             }
             listTop = 356;
         }
-        Widgets.Panel list = panel(80, listTop, 1040, 906 - listTop, false, 28, 28);
+        Widgets.Panel list = panel(80, listTop, 1040, 906 - listTop, tab.equals(Settings.PICTURE), 28, 28);
         List<String> keys = new ArrayList<>();
         switch (tab) {
             case Settings.PERFORMANCE:
                 keys.addAll(Arrays.asList("frame_rate", "frame_gen", "render_res", "latency", "gpu_feed", "low_memory"));
                 break;
             case Settings.PICTURE:
-                keys.addAll(Arrays.asList("upscaler", "sharpness", "aa", "shadows", "shadow_cascades", "point_shadows", "far_clamp", "color_preset"));
+                keys.addAll(Arrays.asList("upscaler", "sharpness", "aa", "shadows", "shadow_cascades", "point_shadows", "far_clamp", "color_preset", "shader_preset"));
                 break;
             default:
                 keys.addAll(Arrays.asList("console_mode", "aspect_ratio", "native_hud", "overlay", "overlay_pos"));
@@ -1464,7 +1464,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         boolean performance = tab.equals(Settings.PERFORMANCE);
         boolean picture = tab.equals(Settings.PICTURE);
         Widgets.Row row = listRow(parent, "opt:" + key, Strings.optionLabel(labelKey), Strings.optionHint(labelKey),
-                picture ? 68 : performance ? 76 : 92, picture ? 5 : performance ? 6 : 18);
+                picture ? 64 : performance ? 76 : 92, picture ? 5 : performance ? 6 : 18);
         row.setFocusableInTouchMode(true);   // a tap selects the row (and shows its detail); the arrows change it
         if (key.equals("sharpness")) {
             Widgets.Slider slider = new Widgets.Slider(this, row, value -> {
@@ -1554,7 +1554,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     private void fact(String key, String value) { fact(key, Theme.text(this, value, false, 20, Theme.TEXT)); }
     private static int cost(String key, String value) {
         switch (key) {
-            case "frame_rate": return value.equals("unlimited") ? 5 : value.equals("60") ? 4 : value.equals("40") ? 3 : 2;
+            case "frame_rate": return value.equals("unlimited") ? 5 : value.equals("60") ? 4 : (value.equals("40") || value.equals("45")) ? 3 : 2;
             case "frame_gen": return value.equals("on") ? 3 : 0;
             case "gpu_feed": return value.equals("on") ? 1 : 0;
             case "render_res": return value.equals("960x540") ? 1 : value.equals("1152x648") ? 2 : 3;
@@ -1566,6 +1566,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             case "point_shadows": return value.equals("default") ? 3 : value.equals("4") ? 2 : 1;
             case "far_clamp": return value.equals("off") ? 3 : value.equals("12000") ? 2 : 1;
             case "color_preset": return value.equals("off") ? 0 : 1;
+            case "shader_preset": return value.equals("off") ? 0 : 1;
             case "console_mode": return value.equals("docked") ? 4 : 2;
             case "native_hud": return value.equals("on") ? 1 : 0;
             case "overlay": return value.equals("full") ? 1 : 0;

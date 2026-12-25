@@ -109,6 +109,7 @@ public final class TouchOverlay implements InputManager.InputDeviceListener {
                 PixelFormat.TRANSLUCENT);
 
         lp.token = decor.getWindowToken();
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         lp.setTitle("TotkTouch");
 
         try {
@@ -122,7 +123,7 @@ public final class TouchOverlay implements InputManager.InputDeviceListener {
     private static boolean controllerConnected() {
         for (int id : InputDevice.getDeviceIds()) {
             InputDevice d = InputDevice.getDevice(id);
-            if (d != null && !d.isVirtual()
+            if (d != null && !d.isVirtual() && d.isExternal()
                     && (d.getSources() & InputDevice.SOURCE_GAMEPAD)
                     == InputDevice.SOURCE_GAMEPAD) return true;
         }
@@ -169,8 +170,8 @@ final class TouchSettings {
     }
 
     private static final P[] PARAMS = {
-        new P("sensX", "Aim sensitivity X", 0.2f, 4f, 1.60f, 0.05f),
-        new P("sensY", "Aim sensitivity Y", 0.2f, 4f, 1.40f, 0.05f),
+        new P("sensX", "Aim sensitivity X", 0.2f, 4f, 1.45f, 0.05f),
+        new P("sensY", "Aim sensitivity Y", 0.2f, 4f, 1.30f, 0.05f),
         new P("curve", "Response curve (1 = linear)", 0.6f, 2f, 0.85f, 0.05f),
         new P("offset", "Dead-zone compensation", 0f, 0.4f, 0.26f, 0.01f),
         new P("smooth", "Smoothing (ms)", 0f, 60f, 14f, 1f),
