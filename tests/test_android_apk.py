@@ -162,7 +162,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(setup[(A, 'relinquishTaskIdentity')], TRUE)
         self.assertNotIn((A, 'taskAffinity'), setup)
         self.assertEqual(setup[(A, 'theme')], (1, 0x01030011))
-        self.assertNotIn((A, 'screenOrientation'), setup)
+        self.assertEqual(setup[(A, 'screenOrientation')], (0x10, 6))
         game = by_name(m, 'activity', 'com.aure.totk.TotkActivity')
         self.assertEqual(game[(A, 'exported')], FALSE)
         self.assertNotIn((A, 'process'), game)

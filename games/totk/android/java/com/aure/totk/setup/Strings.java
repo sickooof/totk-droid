@@ -235,6 +235,10 @@ final class Strings {
             case "sharpness_fsr": case "sharpness_sgsr": return "Sharpness";
             case "aa": return "Anti-aliasing";
             case "shadows": return "Shadows";
+            case "shadow_cascades": return "Shadow cascades";
+            case "point_shadows": return "Point-light shadows";
+            case "far_clamp": return "Draw distance clamp";
+            case "color_preset": return "Color & shader preset";
             case "console_mode": return "Console mode";
             case "aspect_ratio": return "Aspect ratio";
             case "native_hud": return "Native HUD";
@@ -261,6 +265,10 @@ final class Strings {
             case "sharpness_fsr": case "sharpness_sgsr": return "Applies to the upscaler";
             case "aa": return "Smooths jagged edges";
             case "shadows": return "Lower saves GPU time in busy areas";
+            case "shadow_cascades": return "Fewer cuts CPU shadow draw work (3 is subtle)";
+            case "point_shadows": return "Caps torch/lamp shadow passes in caves & Depths";
+            case "far_clamp": return "Caps far render plane to cut distant CPU draws";
+            case "color_preset": return "Graded · HDR Vibrance · Clarity 2.0 (lightweight)";
             case "console_mode": return "Docked uses the game's larger TV resolution";
             case "native_hud": return "Draws menus and text at the panel's own resolution";
             case "overlay": return "Frame rate and frame time while you play";
@@ -294,8 +302,8 @@ final class Strings {
             case "gpu_feed": return "Sends smaller batches of work to the GPU earlier and asks Android for clocks that keep up. "
                     + "A little more GPU and CPU clock means more power and heat. On by default on devices where it was "
                     + "measured to help (Snapdragon 8 Elite class); has no effect with frame generation.";
-            case "low_memory": return "Balanced (12 GB) keeps Vulkan descriptors compact while retaining shader prewarm and "
-                    + "moderate staging pools for smooth play; On uses tighter 8 GB limits if Android closes the game. "
+            case "low_memory": return "Balanced (8+ GB) keeps Vulkan descriptors compact while retaining shader prewarm and "
+                    + "moderate staging pools for smooth play; On (6+ GB) uses tighter limits if Android closes the game. "
                     + "Close and relaunch the game to apply it.";
             case "upscaler": return "How the picture is enlarged to the screen. FSR 1 is AMD's edge-aware upscaler; Snapdragon GSR is "
                     + "Qualcomm's, made for Adreno GPUs. Off uses plain filtering.";
@@ -305,6 +313,15 @@ final class Strings {
                     + "textures sharper for a little more GPU time; Off is crispest but shows the steps.";
             case "shadows": return "The resolution of the shadow maps. Lower saves GPU time where many shadows are on screen; their "
                     + "edges get softer and blockier.";
+            case "shadow_cascades": return "Caps how many directional shadow cascades the game records each frame (shipping default is 4). "
+                    + "3 keeps near and mid shadows sharp while trimming the farthest cascade's CPU recording work. Applies next launch.";
+            case "point_shadows": return "Caps how many shadowed point lights (torches, Zonai lamps, cave & Depths lights) record caster passes "
+                    + "per frame. Lower values reduce CPU draw overhead in shrines, towns, and the Depths. Applies next launch.";
+            case "far_clamp": return "Caps the graphics camera's far render plane (in metres) without changing physics, gameplay, or FOV. "
+                    + "Lower values reduce distant world draw calls and improve worst-case FPS, at the cost of earlier horizon clipping. Applies next launch.";
+            case "color_preset": return "Lightweight single-pass color grading and tonemapping inspired by NX Optimizer / UltraCam "
+                    + "(no ray tracing, reflections, or heavy ambient occlusion). Runs inside the final present shader with negligible "
+                    + "GPU cost (~0.1–0.2 ms). Applies next launch.";
             case "console_mode": return "Handheld runs the game as on a Switch held in your hands. Docked makes it believe it is "
                     + "connected to a TV: it draws at its larger docked resolution and needs more GPU time.";
             case "native_hud": return "Draws the game's menus, map and text at the screen's own resolution instead of enlarging them "
@@ -333,11 +350,22 @@ final class Strings {
             case "frame_rate": return value.equals("unlimited") ? "Unlimited" : value + " fps";
             case "frame_gen": return value.equals("on") ? "Interpolation" : "Off";
             case "gpu_feed": return value.equals("on") ? "On" : "Off";
-            case "low_memory": return value.equals("on") ? "On (8 GB)" : value.equals("balanced") ? "Balanced (12 GB)" : "Off";
+            case "low_memory": return value.equals("on") ? "On (6+ GB)" : value.equals("balanced") ? "Balanced (8+ GB)" : "Off";
             case "aspect_ratio": return value.equals("stretch") ? "Stretch to fill" : value;
             case "render_res": return value.equals("game") ? "Game default" : value.replace("x", " × ");
             case "upscaler": return upscalerName(value);
             case "aa": return value.equals("fxaa") ? "Game (FXAA)" : value.equals("smaa") ? "SMAA" : "Off";
+            case "shadow_cascades": return value.equals("4") ? "4 (Game)" : value + " cascades";
+            case "point_shadows": return value.equals("default") ? "Default" : "Max " + value;
+            case "far_clamp": return value.equals("off") ? "Off" : value + " m";
+            case "color_preset":
+                switch (value) {
+                    case "graded": return "Graded (Moody + Fog)";
+                    case "hdr_vibrance": return "HDR Vibrance";
+                    case "clarity_vivid": return "Clarity 2.0 · Vivid";
+                    case "clarity": return "Clarity 2.0 · Clarity";
+                    default: return "Off";
+                }
             case "overlay": return value.equals("fps") ? "FPS" : value.equals("full") ? "Full" : "Off";
             case "overlay_pos":
                 switch (value) { case "tl": return "Top left"; case "tr": return "Top right"; case "bl": return "Bottom left"; default: return "Bottom right"; }

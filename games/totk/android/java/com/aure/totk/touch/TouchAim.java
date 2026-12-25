@@ -10,14 +10,14 @@ import android.content.SharedPreferences;
  * Fling momentum and overlapping fling carry are preserved.
  */
 final class TouchAim {
-    float sensX = 1.35f, sensY = 1.2f, curve = 1.05f, offset = 0.28f,
-            smoothMs = 10f, tau = 45f, cutMs = 180f, rampMs = 40f,
-            minFling = 600f, backlogMs = 0f, headroom = 1f;
+    float sensX = 1.60f, sensY = 1.40f, curve = 0.85f, offset = 0.26f,
+            smoothMs = 14f, tau = 55f, cutMs = 180f, rampMs = 40f,
+            minFling = 550f, backlogMs = 0f, headroom = 1f;
     boolean invertY;
 
-    private static final float V0 = 460f;
-    private static final float IDLE_HOLD_S = 0.028f; // hold velocity across gaps between digitizer events and Choreographer ticks
-    static final int TUNING_VER = 3;
+    private static final float V0 = 280f;
+    private static final float IDLE_HOLD_S = 0.045f; // bridges 60 Hz digitizer gaps on 120 Hz screens during slow Ultrahand drags
+    static final int TUNING_VER = 4;
 
     private boolean down, coasting;
     private float accX, accY, vx, vy, v0x, v0y, coastT, idleDownT;
@@ -27,26 +27,26 @@ final class TouchAim {
         if (sp.getInt("aimTuningVer", 1) < TUNING_VER) {
             sp.edit()
                     .putInt("aimTuningVer", TUNING_VER)
-                    .putFloat("sensX", 1.35f)
-                    .putFloat("sensY", 1.2f)
-                    .putFloat("curve", 1.05f)
-                    .putFloat("offset", 0.28f)
-                    .putFloat("smooth", 10f)
-                    .putFloat("tau", 45f)
+                    .putFloat("sensX", 1.60f)
+                    .putFloat("sensY", 1.40f)
+                    .putFloat("curve", 0.85f)
+                    .putFloat("offset", 0.26f)
+                    .putFloat("smooth", 14f)
+                    .putFloat("tau", 55f)
                     .putFloat("cut", 180f)
                     .putFloat("ramp", 40f)
-                    .putFloat("minfling", 600f)
+                    .putFloat("minfling", 550f)
                     .apply();
         }
-        sensX = sp.getFloat("sensX", 1.35f);
-        sensY = sp.getFloat("sensY", 1.2f);
-        curve = sp.getFloat("curve", 1.05f);
-        offset = sp.getFloat("offset", 0.28f);
-        smoothMs = sp.getFloat("smooth", 10f);
-        tau = Math.max(1f, sp.getFloat("tau", 45f));
+        sensX = sp.getFloat("sensX", 1.60f);
+        sensY = sp.getFloat("sensY", 1.40f);
+        curve = sp.getFloat("curve", 0.85f);
+        offset = sp.getFloat("offset", 0.26f);
+        smoothMs = sp.getFloat("smooth", 14f);
+        tau = Math.max(1f, sp.getFloat("tau", 55f));
         cutMs = sp.getFloat("cut", 180f);
         rampMs = Math.max(1f, sp.getFloat("ramp", 40f));
-        minFling = sp.getFloat("minfling", 600f);
+        minFling = sp.getFloat("minfling", 550f);
         backlogMs = sp.getFloat("backlog", 0f);
         headroom = Math.max(1f, sp.getFloat("headroom", 1f));
         invertY = sp.getBoolean("invertY", false);
@@ -175,8 +175,9 @@ final class TouchAim {
         out[1] = pitch;
     }
 
-    /** Legacy stick-output mode retained for compatibility. */
+    /** Right-stick output mode with radial curve shaping for fluid diagonals and steady Ultrahand panning. */
     void step(float dt, float[] out) {
+        dt = Math.max(0.002f, Math.min(0.05f, dt));
         float ox = 0, oy = 0;
 
         if (down) {
@@ -185,21 +186,19 @@ final class TouchAim {
             float iy = accY / dt;
             accX = accY = 0;
 
+            float a = smoothMs <= 0
+                    ? 1f
+                    : 1f - (float) Math.exp(-dt * 1000f / smoothMs);
             if (hasMove) {
                 idleDownT = 0f;
-                float a = smoothMs <= 0
-                        ? 1f
-                        : 1f - (float) Math.exp(-dt * 1000f / smoothMs);
                 vx += (ix - vx) * a;
                 vy += (iy - vy) * a;
             } else {
                 idleDownT += dt;
                 if (idleDownT > IDLE_HOLD_S) {
-                    float a = smoothMs <= 0
-                            ? 1f
-                            : 1f - (float) Math.exp(-dt * 1000f / smoothMs);
-                    vx += (0f - vx) * a;
-                    vy += (0f - vy) * a;
+                    float damp = 1f - (float) Math.exp(-dt * 1000f / Math.max(smoothMs, 18f));
+                    vx += (0f - vx) * damp;
+                    vy += (0f - vy) * damp;
                 }
             }
 
@@ -219,15 +218,15 @@ final class TouchAim {
             }
         }
 
-        float fx = shape(ox) * sensX / headroom;
-        float fy = -shape(oy) * sensY / headroom
-                * (invertY ? -1f : 1f);
-
-        float m = (float) Math.hypot(fx, fy);
-
-        if (m > 0.001f) {
-            dirX = fx / m;
-            dirY = fy / m;
+        // Radial shaping avoids diagonal skew and lifts slow/medium Ultrahand drags cleanly past deadzone.
+        float sx = ox * sensX;
+        float sy = -oy * sensY * (invertY ? -1f : 1f);
+        float speed = (float) Math.hypot(sx, sy);
+        float m = 0f;
+        if (speed > 0.5f) {
+            dirX = sx / speed;
+            dirY = sy / speed;
+            m = (float) Math.pow(speed / V0, curve) / headroom;
         }
 
         float cap = backlogMs / 1000f;
@@ -251,10 +250,5 @@ final class TouchAim {
 
         out[0] = dirX * m;
         out[1] = dirY * m;
-    }
-
-    private float shape(float v) {
-        return Math.signum(v)
-                * (float) Math.pow(Math.abs(v) / V0, curve);
     }
 }

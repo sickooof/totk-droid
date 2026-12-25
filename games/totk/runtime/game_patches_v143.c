@@ -770,7 +770,7 @@ static void patch_shadow_cascades(Module *m){
     if(!e||!*e||!strcmp(e,"0"))return;
     if(strlen(e)!=1||e[0]<'1'||e[0]>'3')runtime_fail("TOTK_SHADOW_CASCADES must be 0 (unchanged), 1, 2 or 3");
     unsigned n=(unsigned)(e[0]-'0');
-    uint64_t stub=((m->text_end+15)&~15ULL)+352;
+    uint64_t stub=((m->text_end+15)&~15ULL)+176;
     const Patch sites[]={ MOD_BUILTIN_CASCADES(MOD_PATCH_ROW) };
     enum { CODE_WORDS=7 };
     if(stub>m->size||CODE_WORDS*4>m->size-stub||
@@ -806,7 +806,7 @@ static void patch_point_shadows(Module *m){
     if(!e||!*e)return;
     char *end;long n=strtol(e,&end,10);
     if(end==e||*end||n<0||n>64)runtime_fail("TOTK_POINT_SHADOWS must be unset or 0..64 (budget cap; 0 is a diagnostic)");
-    uint64_t stub=((m->text_end+15)&~15ULL)+384;
+    uint64_t stub=((m->text_end+15)&~15ULL)+208;
     const Patch sites[]={ MOD_BUILTIN_POINT(MOD_PATCH_ROW) };
     enum { CODE_WORDS=5 };
     if(stub>m->size||CODE_WORDS*4>m->size-stub||
@@ -1121,6 +1121,9 @@ void runtime_game_patches(Module *m) {
     { static const uint64_t sites[] = { MOD_BUILTIN_ASPECT(MOD_OFFSET_ROW) };
       aspect_install(m, "1.4.3", sites, 4, ((m->text_end + 15) & ~15ULL) + 48,   /* after the two veneers above */
                      (m->file_size + 0x3fff) & ~0x3fffULL); }
+    #if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+    mod_cheats_v143_install(m);
+    #endif
     const char *enabled = getenv("TOTK_FPS60");
     if (enabled && !strcmp(enabled, "0")) {
         fprintf(stderr, "[totk] 1.4.3 shipping frame controller (TOTK_FPS60=0)\n");
@@ -1148,7 +1151,6 @@ void runtime_game_patches(Module *m) {
     patch_fps60_hardening(m);
     #if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
     patch_thermal_step(m);
-    mod_cheats_v143_install(m);
     #endif
 }
 

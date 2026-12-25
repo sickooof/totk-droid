@@ -101,10 +101,13 @@ public final class ModMenuOverlay {
     // Player tab state
     private int[] dmgMultValues = {1, 2, 4, 10, 30};
     private final TextView[] dmgButtons = new TextView[5];
+    private final int[] moveSpeedValues = {1, 2, 3};
+    private final TextView[] moveSpeedButtons = new TextView[3];
     private ScrollView playerScroll;
     private final java.util.ArrayList<View> playerRows = new java.util.ArrayList<>();
     private int playerFocusIdx = 0;
     private View playerDmgCard;
+    private View playerSpeedCard;
 
     private final Runnable autoRefreshTask = new Runnable() {
         @Override public void run() {
@@ -1036,16 +1039,58 @@ public final class ModMenuOverlay {
         playerRows.add(dmgCard);
         body.addView(dmgCard, dmgCardLp);
 
-        View r7 = makeToggleRow(
-                "2x Movement / Swim Speed",
-                "Doubles Link's movement and swim speed live.",
-                tweaks.swimSpeed2x,
-                bridge.isHookVerified("swim_speed_2x"),
-                checked -> {
-                    tweaks.swimSpeed2x = checked;
-                    runBridgeAction(() -> bridge.applyTweaks(tweaks));
-                });
-        playerRows.add(r7); body.addView(r7);
+        // Movement Speed Selector (1x / 2x / 3x — verified 1.4.3 0x0047E09C hook affects Run, Swim & Climb)
+        LinearLayout speedCard = new LinearLayout(activity);
+        playerSpeedCard = speedCard;
+        speedCard.setOrientation(LinearLayout.VERTICAL);
+        speedCard.setBackground(roundRect(COL_CARD, COL_BORDER_DIM, 0.8f, 6, 6, 6, 6));
+        speedCard.setPadding(px(12), px(8), px(12), px(10));
+
+        TextView speedTitle = new TextView(activity);
+        speedTitle.setText("Movement Speed (Run · Swim · Climb)");
+        speedTitle.setTextColor(COL_TEXT);
+        speedTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        speedTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        speedCard.addView(speedTitle);
+
+        TextView speedSub = new TextView(activity);
+        speedSub.setText("Uses verified 1.4.3 global speed hook (0x0047E09C). Separate Run/Swim/Climb 1.4.3 offsets are unavailable.");
+        speedSub.setTextColor(COL_MUTED);
+        speedSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f);
+        speedSub.setPadding(0, px(1), 0, px(6));
+        speedCard.addView(speedSub);
+
+        LinearLayout speedRow = new LinearLayout(activity);
+        speedRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] speedLabels = {"1x (Default)", "2x", "3x"};
+        for (int i = 0; i < moveSpeedValues.length; i++) {
+            final int sp = moveSpeedValues[i];
+            TextView pill = new TextView(activity);
+            pill.setText(speedLabels[i]);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            pill.setTypeface(Typeface.DEFAULT_BOLD);
+            pill.setGravity(Gravity.CENTER);
+            pill.setPadding(px(10), px(6), px(10), px(6));
+            pill.setClickable(true);
+            pill.setOnClickListener(v -> {
+                tweaks.moveSpeedMult = sp;
+                tweaks.swimSpeed2x = sp >= 2;
+                styleSpeedPills(tweaks.moveSpeedMult);
+                runBridgeAction(() -> bridge.applyTweaks(tweaks));
+            });
+            moveSpeedButtons[i] = pill;
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, i == 0 ? 1.4f : 1f);
+            plp.setMargins(i == 0 ? 0 : px(4), 0, 0, 0);
+            speedRow.addView(pill, plp);
+        }
+        styleSpeedPills(tweaks.moveSpeedMult);
+        speedCard.addView(speedRow);
+        LinearLayout.LayoutParams speedCardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        speedCardLp.bottomMargin = px(6);
+        playerRows.add(speedCard);
+        body.addView(speedCard, speedCardLp);
 
         View r8 = makeToggleRow(
                 "High Jump",
@@ -1068,6 +1113,17 @@ public final class ModMenuOverlay {
                     runBridgeAction(() -> bridge.applyTweaks(tweaks));
                 });
         playerRows.add(r9); body.addView(r9);
+
+        View r10 = makeToggleRow(
+                "No Fog (Default On)",
+                "Removes heavy atmospheric fog haze for clearer visuals and lighter fill-rate.",
+                tweaks.noFog,
+                bridge.isHookVerified("no_fog"),
+                checked -> {
+                    tweaks.noFog = checked;
+                    runBridgeAction(() -> bridge.applyTweaks(tweaks));
+                });
+        playerRows.add(r10); body.addView(r10);
 
         // Progress-safe Easy Start Pack (bulk unlocks without touching shrine/sage/story progress)
         body.addView(makeSectionTitle("Easy Start Pack (Progress-Safe)"));
@@ -1106,18 +1162,25 @@ public final class ModMenuOverlay {
                 () -> runBridgeAction(() -> bridge.grantPack("keyitems")));
         playerRows.add(pKeys); body.addView(pKeys);
 
+        View pMap = makeActionRow(
+                "Unlock Map, Depths & Boss Arenas",
+                "Opens 152 Shrines (preserves cleared), 120 Depths Lightroots (lights up the Depths), 15 Towers, 32 Chasms, 21 Underground regions, Coliseums & boss arena labels. No Koroks or boss defeats.",
+                "Unlock",
+                () -> runBridgeAction(() -> bridge.grantPack("map")));
+        playerRows.add(pMap); body.addView(pMap);
+
         // Read-only Map & Teleport Locations Note
         LinearLayout noteBox = new LinearLayout(activity);
         noteBox.setOrientation(LinearLayout.VERTICAL);
         noteBox.setBackground(roundRect(0x40101712, COL_BORDER_DIM, 0.8f, 6, 6, 6, 6));
         noteBox.setPadding(px(12), px(8), px(12), px(8));
         TextView noteHead = new TextView(activity);
-        noteHead.setText("All Map & Teleport Locations");
+        noteHead.setText("Map & Depths Note");
         noteHead.setTextColor(COL_GOLD);
         noteHead.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         noteHead.setTypeface(Typeface.DEFAULT_BOLD);
         TextView noteBody = new TextView(activity);
-        noteBody.setText(bridge.mapTeleportNote());
+        noteBody.setText("After tapping Unlock above, save in-game and reload that save so every Tower, Lightroot, Shrine, and Depths area refreshes on the map. World bosses remain undefeated so you can fight them.");
         noteBody.setTextColor(COL_MUTED);
         noteBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         noteBody.setPadding(0, px(2), 0, 0);
@@ -1137,7 +1200,7 @@ public final class ModMenuOverlay {
         for (int i = 0; i < playerRows.size(); i++) {
             View row = playerRows.get(i);
             boolean foc = (i == playerFocusIdx);
-            if (row == playerDmgCard) {
+            if (row == playerDmgCard || row == playerSpeedCard) {
                 row.setBackground(roundRect(
                         foc ? COL_CARD_ACTIVE : COL_CARD,
                         foc ? COL_BORDER_GLOW : COL_BORDER_DIM,
@@ -1226,6 +1289,14 @@ public final class ModMenuOverlay {
                     int nxt = action == 4 ? Math.min(dmgMultValues.length - 1, cur + 1) : Math.max(0, cur - 1);
                     if (dmgButtons[nxt] != null) dmgButtons[nxt].performClick();
                 }
+            } else if (playerRows.get(playerFocusIdx) == playerSpeedCard) {
+                if (action == 3 || action == 4) {
+                    int cur = 0;
+                    int sp = bridge.currentTweaks().moveSpeedMult;
+                    for (int i = 0; i < moveSpeedValues.length; i++) if (moveSpeedValues[i] == sp) cur = i;
+                    int nxt = action == 4 ? Math.min(moveSpeedValues.length - 1, cur + 1) : Math.max(0, cur - 1);
+                    if (moveSpeedButtons[nxt] != null) moveSpeedButtons[nxt].performClick();
+                }
             } else if (action == 5) {
                 playerRows.get(playerFocusIdx).performClick();
             }
@@ -1237,6 +1308,18 @@ public final class ModMenuOverlay {
             TextView tv = dmgButtons[i];
             if (tv == null) continue;
             boolean on = (dmgMultValues[i] == activeMult);
+            tv.setTextColor(on ? COL_TEXT : COL_MUTED);
+            tv.setBackground(on
+                    ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.1f, 6, 6, 6, 6)
+                    : roundRect(0x440D130F, COL_BORDER_DIM, 0.8f, 6, 6, 6, 6));
+        }
+    }
+
+    private void styleSpeedPills(int activeMult) {
+        for (int i = 0; i < moveSpeedValues.length; i++) {
+            TextView tv = moveSpeedButtons[i];
+            if (tv == null) continue;
+            boolean on = (moveSpeedValues[i] == activeMult);
             tv.setTextColor(on ? COL_TEXT : COL_MUTED);
             tv.setBackground(on
                     ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.1f, 6, 6, 6, 6)

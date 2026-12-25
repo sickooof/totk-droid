@@ -45,6 +45,10 @@ final class Settings {
         new Option("sharpness_sgsr", PICTURE, "50"),
         new Option("aa", PICTURE, "fxaa", "fxaa", "smaa", "off"),
         new Option("shadows", PICTURE, "high", "high", "medium", "low"),
+        new Option("shadow_cascades", PICTURE, "4", "4", "3", "2", "1"),
+        new Option("point_shadows", PICTURE, "default", "default", "4", "2", "1"),
+        new Option("far_clamp", PICTURE, "off", "off", "12000", "8000", "5000"),
+        new Option("color_preset", PICTURE, "off", "off", "graded", "hdr_vibrance", "clarity_vivid", "clarity"),
         new Option("console_mode", SCREEN, "handheld", "handheld", "docked"),
         new Option("aspect_ratio", SCREEN, "16:9", "16:9", "4:3", "21:9", "32:9", "stretch"),
         new Option("native_hud", SCREEN, "off", "off", "on"),
@@ -277,6 +281,14 @@ final class Settings {
             case "low": line(out, "TOTK_SHADOW_RES=256"); break;
             default: break;
         }
+        String cascades = get("shadow_cascades");
+        if (!cascades.equals("4")) line(out, "TOTK_SHADOW_CASCADES=" + cascades);
+        String pointShadows = get("point_shadows");
+        if (!pointShadows.equals("default")) line(out, "TOTK_POINT_SHADOWS=" + pointShadows);
+        String farClamp = get("far_clamp");
+        if (!farClamp.equals("off")) line(out, "TOTK_FAR_CLAMP=" + farClamp);
+        String colorPreset = get("color_preset");
+        if (!colorPreset.equals("off")) line(out, "TOTK_COLOR_PRESET=" + colorPreset);
         if (get("low_memory").equals("on")) line(out, "TOTK_LOW_MEMORY=1");
         else if (get("low_memory").equals("balanced")) line(out, "TOTK_LOW_MEMORY=2");
         line(out, "TOTK_OPERATION_MODE=" + get("console_mode"));

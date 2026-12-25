@@ -117,6 +117,7 @@ def manifest_tree(package, label, version_code, version_name, min_sdk, target_sd
                          + ([(A, 'roundIcon', 'ref', round_icon)] if round_icon is not None else []), [
             ('activity', [(A, 'name', 'str', SETUP_ACTIVITY), (A, 'label', 'str', label), (A, 'exported', 'bool', True),
                           (A, 'process', 'str', SETUP_PROCESS), (A, 'launchMode', 'int', SINGLE_TOP), (A, 'relinquishTaskIdentity', 'bool', True),
+                          (A, 'screenOrientation', 'int', SENSOR_LANDSCAPE),
                           (A, 'theme', 'ref', THEME_TRANSLUCENT_FULLSCREEN), (A, 'configChanges', 'hex', CONFIG_CHANGES)], [
                 ('intent-filter', [], [
                     ('action', [(A, 'name', 'str', 'android.intent.action.MAIN')], []),

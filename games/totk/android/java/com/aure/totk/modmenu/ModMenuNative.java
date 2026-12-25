@@ -42,4 +42,8 @@ public final class ModMenuNative {
             boolean swimSpeed2x,
             boolean highJump,
             boolean fastGlide);
+
+    public static native String nativeSetNoFog(boolean enabled);
+
+    public static native String nativeSetMoveSpeed(int speedMult);
 }

@@ -223,6 +223,41 @@ static inline uint64_t mc_emit_damage(Module *m, uint64_t site, uint32_t orig, u
     return stub + sizeof code;
 }
 
+static inline uint64_t mc_emit_speed(Module *m, uint64_t stub, uint64_t data) {
+    /* Verified MyNXCheats 1.4.3 (277178B7DBA1B6D4) at 0x0047E09C:
+       1x = 0x52A7F008 (1.0f), 2x = 0x52A80008 (2.0f), 3x = 0x52A80808 (3.0f). */
+    const uint64_t site = 0x0047E09Cu;
+    const uint32_t orig = 0x52A7F008u;
+    enum { WORDS = 16 };
+    if (!mc_site_ok(m, site, orig, stub, WORDS * 4, data)) return 0;
+    uintptr_t b = (uintptr_t)m->base;
+    uint64_t pc = b + stub;
+    uint64_t faddr = b + data + (uint64_t)MC_FLAG_SPEED2X * 4u;
+    uint32_t code[WORDS] = {
+        0xA9BF47F0u,                                 /* 0: stp x16, x17, [sp, #-16]! */
+        mc_adrp(17, pc + 4, faddr),                  /* 1 */
+        mc_ldr_w(16, 17, (uint32_t)(faddr & 0xfff)), /* 2 */
+        mc_sub_w_imm(17, 16, 2),                     /* 3: NZCV unchanged */
+        mc_cbz_w(17, pc + 16, pc + 40),              /* 4 -> .s2 (word 10) */
+        mc_sub_w_imm(17, 16, 3),                     /* 5 */
+        mc_cbz_w(17, pc + 24, pc + 52),              /* 6 -> .s3 (word 13) */
+        0xA8C147F0u,                                 /* 7: .orig (1x) */
+        orig,                                        /* 8: mov w8, #0x3f800000 (1.0f) */
+        mc_b(pc + 36, b + site + 4),                 /* 9 */
+        0xA8C147F0u,                                 /* 10: .s2 (2x) */
+        0x52A80008u,                                 /* 11: mov w8, #0x40000000 (2.0f) */
+        mc_b(pc + 48, b + site + 4),                 /* 12 */
+        0xA8C147F0u,                                 /* 13: .s3 (3x) */
+        0x52A80808u,                                 /* 14: mov w8, #0x40400000 (3.0f) */
+        mc_b(pc + 60, b + site + 4),                 /* 15 */
+    };
+    if (!mc_b_fits(pc + 36, b + site + 4) || !mc_b_fits(pc + 48, b + site + 4) || !mc_b_fits(pc + 60, b + site + 4)) return 0;
+    memcpy(m->base + stub, code, sizeof code);
+    uint32_t jmp = mc_b(b + site, pc);
+    memcpy(m->base + site, &jmp, 4);
+    return stub + sizeof code;
+}
+
 static inline void mod_cheats_v143_install(Module *m) {
     if (!m || !m->base || m->text_end == 0 || m->file_size == 0) return;
     uint64_t patch_end = (m->file_size + 0x3fffULL) & ~0x3fffULL;
@@ -284,7 +319,7 @@ static inline void mod_cheats_v143_install(Module *m) {
         if (dm1) { cur = dm1; mask |= 1u << MC_FLAG_DMG_MULT; applied++; }
     }
 
-    if ((next = mc_emit_swap1(m, 0x0047E09Cu, 0x52A7F008u, 0x52A80008u, MC_FLAG_SPEED2X, cur, data))) {
+    if ((next = mc_emit_speed(m, cur, data))) {
         cur = next; mask |= 1u << MC_FLAG_SPEED2X; applied++;
     }
     if ((next = mc_emit_swap1(m, 0x00BD3788u, 0x1E211C41u, 0x1E209001u, MC_FLAG_HIGH_JUMP, cur, data))) {
@@ -325,8 +360,12 @@ static inline void mod_cheats_v143_install(Module *m) {
     }
 
     memset(m->base + data, 0, MC_FLAG_COUNT * 4u);
+    if (mask & (1u << MC_FLAG_NO_FOG)) {
+        uint32_t on = 1u;
+        memcpy(m->base + data + (uint64_t)MC_FLAG_NO_FOG * 4u, &on, 4u);
+    }
     atomic_store_explicit(&g_mc_installed_mask, mask, memory_order_release);
     atomic_store_explicit(&g_mc_flags, (uint32_t *)(void *)(m->base + data), memory_order_release);
-    fprintf(stderr, "[modcheats] 1.4.3 live hooks installed: %u groups (mask=%#x, stub_used=%llu/%u bytes)\n",
-            applied, mask, (unsigned long long)(cur - stub), 0x800u);
+    fprintf(stderr, "[modcheats] 1.4.3 live hooks installed: %u groups (mask=%#x, stub_used=%llu/%u bytes, no_fog=%u)\n",
+            applied, mask, (unsigned long long)(cur - stub), 0x800u, (mask & (1u << MC_FLAG_NO_FOG)) ? 1u : 0u);
 }

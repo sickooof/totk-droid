@@ -28,6 +28,8 @@ final class TouchView extends View {
     private static final String TAG = "TotkTouch";
     private static final int PRESS_FILL = 0xFF065E25, PRESS_LINE = 0xFF89E8A9;
     private static final float THRU_INNER = 0.4f, SKEW = -0.158f;
+    private static final long LOCK_HOLD_MS = 1200L;
+    private static final int LAYOUT_DEF_VER = 2;
     private static final float[] SYS_X = {42.5f, 50f, 57.5f};
     private TouchLayout.Btn[] bs = TouchLayout.defaults();
     private TouchLayout.StickDef[] sticks = TouchLayout.defaultSticks();
@@ -43,7 +45,8 @@ final class TouchView extends View {
     private final Vibrator vib;
     private final float density;
     private boolean hidden, forceShow, controller, nativeOk = true, looping, animating;
-    private boolean showRStick = true, swipeLook = true, gyroEnabled = true, invertY = false;
+    private boolean showRStick = false, swipeLook = true, gyroEnabled = false, invertY = false;
+    private boolean longPressLock = true, transientGyroHeld = false;
     private boolean editMode = false, modChordLatched = false, touchHudDirty = false;
     private boolean staticCacheDirty = true;
     private Bitmap staticCache;
@@ -52,7 +55,7 @@ final class TouchView extends View {
     private float editGrabDx, editGrabDy;
     private long lastMask = -1, lastFrame, animLast;
     private final int[] lastAx = {1, 1, 1, 1};
-    private float btnA = 0.5f, txtA = 1f;
+    private float btnA = 0.4f, txtA = 1f;
     final TouchAim aim = new TouchAim();
     Runnable displayHook, aimHook, modHook;
     private final float[] aimOut = new float[2];
@@ -61,6 +64,7 @@ final class TouchView extends View {
     private int gyroToggleIdx = -1;
     private String layoutPreset = TouchLayout.PRESET_XBOX;
     private final android.os.Handler macroHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final android.os.Handler lockHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private int macroGen;
     private long macroMask;
     private int macroRx, macroRy;
@@ -71,8 +75,11 @@ final class TouchView extends View {
     private float rOriginX, rOriginY, rStickX, rStickY;
 
     private static final class Ptr {
-        final boolean[] own, hov; boolean aim; float px, py;
-        Ptr(int n) { own = new boolean[n]; hov = new boolean[n]; }
+        final boolean[] own, hov;
+        final Runnable[] lockTasks;
+        boolean aim;
+        float px, py;
+        Ptr(int n) { own = new boolean[n]; hov = new boolean[n]; lockTasks = new Runnable[n]; }
     }
 
     TouchView(Context context) {
@@ -89,6 +96,11 @@ final class TouchView extends View {
 
     @Override protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        lockHandler.removeCallbacksAndMessages(null);
+        if (transientGyroHeld) {
+            transientGyroHeld = false;
+            applyGyroNative();
+        }
         if (staticCache != null) {
             staticCache.recycle();
             staticCache = null;
@@ -201,18 +213,38 @@ final class TouchView extends View {
 
     void reloadAim() {
         SharedPreferences sp = TouchSettings.prefs(getContext());
+        if (sp.getInt("layoutDefVer", 0) < LAYOUT_DEF_VER) {
+            SharedPreferences.Editor ed = sp.edit();
+            String pfx = "layout_" + TouchLayout.PRESET_XBOX + "_";
+            for (TouchLayout.Btn d : TouchLayout.defaults(TouchLayout.PRESET_XBOX)) {
+                String pre = pfx + "btn_" + d.id + "_";
+                ed.remove(pre + "x").remove(pre + "y").remove(pre + "w").remove(pre + "h");
+            }
+            for (TouchLayout.StickDef s : TouchLayout.defaultSticks(TouchLayout.PRESET_XBOX)) {
+                String pre = pfx + "stick_" + s.id + "_";
+                ed.remove(pre + "x").remove(pre + "y").remove(pre + "r");
+            }
+            ed.putFloat("btnOp", 40f);
+            ed.putBoolean("showRStick", false);
+            ed.putBoolean("swipeLook", true);
+            ed.putBoolean("gyroEnabled", false);
+            ed.putBoolean("longPressLock", true);
+            ed.putInt("layoutDefVer", LAYOUT_DEF_VER);
+            ed.apply();
+        }
         aim.load(sp);
         invertY = sp.getBoolean("invertY", false);
-        showRStick = sp.getBoolean("showRStick", true);
+        showRStick = sp.getBoolean("showRStick", false);
         swipeLook = sp.getBoolean("swipeLook", true);
-        gyroEnabled = sp.getBoolean("gyroEnabled", true);
+        gyroEnabled = sp.getBoolean("gyroEnabled", false);
+        longPressLock = sp.getBoolean("longPressLock", true);
         stickSensX = sp.getFloat("stickSensX", 0.85f);
         stickSensY = sp.getFloat("stickSensY", 0.75f);
         rstickDz = Math.max(0.01f, Math.min(0.45f, sp.getFloat("rstickDz", 0.05f)));
         stickCurve = Math.max(1.0f, Math.min(3.0f, sp.getFloat("stickCurve", 1.80f)));
         gyroSens = Math.max(0.1f, Math.min(5.0f, sp.getFloat("gyroSens", 1f)));
         gyroDz = Math.max(0f, Math.min(15f, sp.getFloat("gyroDz", 0.6f)));
-        btnA = sp.getFloat("btnOp", 50f) / 100f;
+        btnA = sp.getFloat("btnOp", 40f) / 100f;
         txtA = sp.getFloat("txtOp", 100f) / 100f;
         if (gyroToggleIdx >= 0) {
             toggled[gyroToggleIdx] = gyroEnabled;
@@ -231,11 +263,34 @@ final class TouchView extends View {
         }
     }
 
-    void setController(boolean c) { controller = c; staticCacheDirty = true; publish(); invalidate(); }
+    private void applyGyroTransient(boolean on) {
+        if (!nativeOk) return;
+        try {
+            TouchNative.nativeGyro(on, gyroSens, gyroDz);
+        } catch (LinkageError ignored) {
+        }
+    }
+
+    void setController(boolean c) {
+        controller = c;
+        if (controller && !forceShow) {
+            lockHandler.removeCallbacksAndMessages(null);
+            if (transientGyroHeld) {
+                transientGyroHeld = false;
+                applyGyroNative();
+            }
+        }
+        staticCacheDirty = true; publish(); invalidate();
+    }
     private boolean showButtons() { return editMode || (!hidden && (!controller || forceShow)); }
     void release() {
         macroGen++;
         macroHandler.removeCallbacksAndMessages(null);
+        lockHandler.removeCallbacksAndMessages(null);
+        if (transientGyroHeld) {
+            transientGyroHeld = false;
+            applyGyroNative();
+        }
         macroMask = 0;
         macroRx = 0;
         macroRy = 0;
@@ -387,17 +442,35 @@ final class TouchView extends View {
         return -1;
     }
     private boolean pressed(int i) {
-        if ((bs[i].flags & TouchLayout.TOG) != 0) return toggled[i];
+        if ((bs[i].flags & TouchLayout.TOG) != 0) {
+            if (toggled[i]) return true;
+            if (!longPressLock) return false;
+        }
         for (int k = 0; k < ptrs.size(); k++) { Ptr q = ptrs.valueAt(k); if (q.own[i] || q.hov[i]) return true; }
         return false;
     }
     private void tick() { if (vib != null) vib.vibrate(VibrationEffect.createOneShot(12, 120)); }
+    private void lockTick() { if (vib != null) vib.vibrate(VibrationEffect.createOneShot(28, 180)); }
     private void toggleGyroFlag(boolean on) {
         gyroEnabled = on;
         TouchSettings.prefs(getContext()).edit().putBoolean("gyroEnabled", gyroEnabled).apply();
         applyGyroNative();
     }
     private void end(int id) {
+        Ptr q = ptrs.get(id);
+        if (q != null) {
+            for (int i = 0; i < q.lockTasks.length; i++) {
+                if (q.lockTasks[i] != null) {
+                    lockHandler.removeCallbacks(q.lockTasks[i]);
+                    q.lockTasks[i] = null;
+                }
+            }
+            if (gyroToggleIdx >= 0 && gyroToggleIdx < q.own.length && q.own[gyroToggleIdx]
+                    && transientGyroHeld && !toggled[gyroToggleIdx]) {
+                transientGyroHeld = false;
+                applyGyroNative();
+            }
+        }
         if (id == leftStickPtrId) {
             leftStickPtrId = -1;
             lStickX = 0f; lStickY = 0f;
@@ -535,11 +608,52 @@ final class TouchView extends View {
         for (int i = bs.length - 1; i >= 0; i--) {   // topmost first; a button passes the touch on only with THRU_BTN
             if (!contains(i, x, y)) continue;
             if (top < 0) top = i;
-            q.own[i] = true;
             if ((bs[i].flags & TouchLayout.TOG) != 0) {
-                toggled[i] = !toggled[i];
-                staticCacheDirty = true;
-                if (i == gyroToggleIdx) toggleGyroFlag(toggled[i]);
+                if (longPressLock) {
+                    if (toggled[i]) {
+                        // Already locked ON: single tap unlocks cleanly without extra hold.
+                        toggled[i] = false;
+                        staticCacheDirty = true;
+                        if (i == gyroToggleIdx) {
+                            transientGyroHeld = false;
+                            toggleGyroFlag(false);
+                        }
+                    } else {
+                        // Unlocked: press/hold transiently now, and lock ON after 1.2s continuous hold.
+                        q.own[i] = true;
+                        if (i == gyroToggleIdx) {
+                            transientGyroHeld = true;
+                            applyGyroTransient(true);
+                        }
+                        final int btnIdx = i;
+                        final Ptr owner = q;
+                        final int ptrId = id;
+                        Runnable lockTask = () -> {
+                            if (ptrs.get(ptrId) != owner || !owner.own[btnIdx] || editMode || !showButtons()) return;
+                            owner.lockTasks[btnIdx] = null;
+                            toggled[btnIdx] = true;
+                            staticCacheDirty = true;
+                            if (btnIdx == gyroToggleIdx) {
+                                transientGyroHeld = false;
+                                toggleGyroFlag(true);
+                            }
+                            lockTick();
+                            touchHudDirty = true;
+                            publish();
+                            kickAnim();
+                            invalidate();
+                        };
+                        q.lockTasks[i] = lockTask;
+                        lockHandler.postDelayed(lockTask, LOCK_HOLD_MS);
+                    }
+                } else {
+                    q.own[i] = true;
+                    toggled[i] = !toggled[i];
+                    staticCacheDirty = true;
+                    if (i == gyroToggleIdx) toggleGyroFlag(toggled[i]);
+                }
+            } else {
+                q.own[i] = true;
             }
             if ((bs[i].flags & TouchLayout.THRU_BTN) == 0) break;
         }
@@ -588,7 +702,7 @@ final class TouchView extends View {
             if (in && !q.hov[i]) {
                 q.hov[i] = true;
                 touchHudDirty = true;
-                if ((bs[i].flags & TouchLayout.TOG) != 0) {
+                if ((bs[i].flags & TouchLayout.TOG) != 0 && !longPressLock) {
                     toggled[i] = !toggled[i];
                     staticCacheDirty = true;
                     if (i == gyroToggleIdx) toggleGyroFlag(toggled[i]);

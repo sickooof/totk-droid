@@ -101,6 +101,13 @@
       "kind": "rodata_float",
       "address": "0x2d01d70",
       "notes": "Verified 1.4.3 (277178B7DBA1B6D4) Glider Speed 2.0x float constant toggle (0x2d01d70)."
+    },
+    "no_fog": {
+      "verified": true,
+      "kind": "trampoline_flag",
+      "address": "0x67fcc4",
+      "default": true,
+      "notes": "Verified 1.4.3 (277178B7DBA1B6D4) No Fog live trampoline (0x67fcc4), enabled by default."
     }
   },
   "map_teleport_locations": {

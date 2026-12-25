@@ -53,7 +53,7 @@ final class TouchLayout {
             };
         }
         return new StickDef[] {
-            new StickDef("lstick", "LS", 14.5f, 75.5f, 8.8f),
+            new StickDef("lstick", "LS", 9.5f, 78.4f, 6.85f),
             new StickDef("rstick", "RS", 71.0f, 73.5f, 8.8f),
         };
     }
@@ -69,33 +69,34 @@ final class TouchLayout {
         }
         final int O = OUT;
         return new Btn[] {
-            bId("ZL", "ZL/LT", 8.1, 7.7, 15.8, 6.9, 80, 8, 0, 0),
-            bId("L", "L/LB", 6.5, 21.0, 12.2, 7.0, 40, 6, 0, 0),
-            bId("Up", "\u2191", 25, 5.55, 5, 3.5, 100, 13, NOSKEW, 0),
-            bId("Down", "\u2193", 25, 16.65, 5, 3.5, 100, 15, NOSKEW, 0),
-            bId("Left", "\u2190", 20, 11.1, 3.5, 5, 100, 12, NOSKEW, 0),
-            bId("Right", "\u2192", 30, 11.1, 3.5, 5, 100, 14, NOSKEW, 0),
-            bId("Camera", "Cam", 36.2, 11.1, 3.2, 4.4, 100, -1, O, 0xFFA8D020),
-            bId("Minus", "\u2013", 67.5, 5.55, 6, 5, 100, 11, 0, 0),
-            bId("Plus", "+", 75, 5.55, 6, 5, 100, 10, 0, 0),
-            bId("Autobuild", "Auto", 78.0, 21.5, 3.2, 4.4, 100, -1, O, 0xFFA78BFA),
-            // Left ability strip spaced cleanly with zero label overlap
-            bId("Ascend", "Ascend", 3.4, 33.5, 2.8, 4.0, 100, -1, O, 0xFF8FC0A8),
-            bId("Recall", "Recall", 3.4, 42.0, 2.8, 4.0, 100, -1, O, 0xFFF0A030),
-            bId("Ultrahand", "Hand", 3.4, 50.5, 2.8, 4.0, 100, -1, O, 0xFFFF5A3D),
-            bId("Fuse", "Fuse", 3.4, 59.0, 2.8, 4.0, 100, -1, O, 0xFF38D6D0),
-            bId("L3", "L3", 36.5, 89.2, 5.5, 5.5, 100, 4, 0, 0),
-            bId("Surf", "Surf", 47.0, 89.2, 8.2, 5.2, 45, -1, 0, 0),
-            bId("R3", "R3", 57.5, 89.2, 5.5, 5.5, 100, 5, 0, 0),
-            bId("R", "R/RB", 93.5, 25.0, 12.5, 7.8, 40, 7, 0, 0),
-            bId("ZR", "ZR/RT", 91.9, 7.7, 15.8, 6.9, 80, 9, 0, 0),
-            // Xbox-style face diamond: Y top, X left, B right, A bottom
-            bId("Y", "Y", 89.5, 57.5, 6.8, 6.8, 100, 3, 0, 0),
-            bId("X", "X", 83.2, 70.0, 6.8, 6.8, 100, 2, HOV | THRU_BTN | THRU_CAM, 0),
-            bId("B", "B", 95.8, 70.0, 6.8, 6.8, 100, 1, TOG | THRU_BTN | THRU_CAM, 0),
-            bId("A", "A", 89.5, 82.5, 6.8, 6.8, 100, 0, 0, 0),
-            bId("Gyro", "Gyro", 95.2, 41.0, 7.4, 3.8, 100, -1, TOG, 0),
-            bId("GyroHold", "Gyro", 25, 27.778, 8, 3.5, 100, -1, HOV, 0),
+            bId("ZL", "ZL/LT", 4.2, 6.5, 15.8, 6.9, 80, 8, 0, 0),
+            bId("L", "L/LB", 2.5, 19.2, 12.2, 7.0, 40, 6, 0, 0),
+            bId("Up", "\u2191", 11.8, 28.0, 5, 3.5, 100, 13, NOSKEW, 0),
+            bId("Down", "\u2193", 11.8, 44.4, 5, 3.5, 100, 15, NOSKEW, 0),
+            bId("Left", "\u2190", 7.4, 36.2, 3.5, 5, 100, 12, NOSKEW, 0),
+            bId("Right", "\u2192", 16.8, 36.2, 3.5, 5, 100, 14, NOSKEW, 0),
+            bId("Camera", "Cam", 67.8, 5.8, 3.2, 4.4, 100, -1, O, 0xFFA8D020),
+            bId("Minus", "\u2013", 21.8, 15.8, 6, 5, 100, 11, 0, 0),
+            bId("Plus", "+", 77.9, 17.5, 6, 5, 100, 10, 0, 0),
+            bId("Autobuild", "Auto", 74.1, 32.6, 3.2, 4.4, 100, -1, O, 0xFFA78BFA),
+            // Top-left ability cluster matching user's preferred layout
+            bId("Ascend", "Ascend", 30.2, 19.0, 2.8, 4.0, 100, -1, O, 0xFF8FC0A8),
+            bId("Recall", "Recall", 26.6, 27.3, 2.8, 4.0, 100, -1, O, 0xFFF0A030),
+            bId("Ultrahand", "Hand", 34.6, 13.1, 2.8, 4.0, 100, -1, O, 0xFFFF5A3D),
+            bId("Fuse", "Fuse", 30.5, 5.8, 2.8, 4.0, 100, -1, O, 0xFF38D6D0),
+            bId("L3", "L3", 35.8, 89.2, 5.5, 5.5, 100, 4, 0, 0),
+            bId("Surf", "Surf", 56.8, 90.0, 8.2, 5.2, 45, -1, 0, 0),
+            bId("R3", "R3", 65.8, 33.8, 5.5, 5.5, 100, 5, 0, 0),
+            bId("R", "R/RB", 96.2, 19.2, 12.5, 7.8, 40, 7, 0, 0),
+            bId("ZR", "ZR/RT", 92.8, 6.8, 15.8, 6.9, 80, 9, 0, 0),
+            // Raised Xbox-style face diamond clear of the bottom-right minimap
+            bId("Y", "Y", 84.5, 44.2, 6.8, 6.8, 100, 3, 0, 0),
+            bId("X", "X", 88.6, 30.7, 6.8, 6.8, 100, 2, HOV | THRU_BTN | THRU_CAM, 0),
+            bId("B", "B", 90.5, 54.2, 6.8, 6.8, 100, 1, TOG | THRU_BTN | THRU_CAM, 0),
+            bId("A", "A", 95.1, 39.6, 6.8, 6.8, 100, 0, 0, 0),
+            bId("Gyro", "Gyro", 58.0, 16.3, 7.4, 3.8, 100, -1, TOG, 0),
+            // Placed cleanly below Gyro toggle so it does not cover the hardcoded Hide pill
+            bId("GyroHold", "Gyro", 58.0, 26.5, 8, 3.5, 100, -1, HOV, 0),
         };
     }
 

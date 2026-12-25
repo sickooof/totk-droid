@@ -17,7 +17,8 @@ PROBE = TOTK / 'tests/settings/SettingsProbe.java'
 ALLOWED = {'TOTK_FPS60', 'TOTK_GPU_TIME', 'TOTK_FRAMEGEN', 'TOTK_REALTIME', 'TOTK_FRAME_LAG', 'TOTK_FPS_AUTO', 'DM_PRESENT_HZ',
            'DM_PRESENT_INTERVAL', 'TOTK_PRESENT_SLOTS', 'TOTK_VK_PRESENT', 'TOTK_ACQUIRE_SLACK', 'TOTK_ACQUIRE_CLOCK',
            'TOTK_PACE', 'TOTK_ASYNC_REPLAY', 'TOTK_RENDER_RES', 'TOTK_POST_SCALE', 'TOTK_POST_SHARPNESS',
-           'TOTK_POST_SGSR_SHARPNESS', 'TOTK_FXAA', 'TOTK_POST_AA', 'TOTK_SHADOW_RES', 'TOTK_OPERATION_MODE',
+           'TOTK_POST_SGSR_SHARPNESS', 'TOTK_FXAA', 'TOTK_POST_AA', 'TOTK_SHADOW_RES', 'TOTK_SHADOW_CASCADES', 'TOTK_POINT_SHADOWS', 'TOTK_FAR_CLAMP',
+           'TOTK_COLOR_PRESET', 'TOTK_OPERATION_MODE',
            'TOTK_NATIVE_UI', 'TOTK_ASPECT', 'TOTK_PRESENT_STRETCH', 'TOTK_OVERLAY', 'TOTK_OVERLAY_POS', 'TOTK_COMPANION', 'TOTK_FACE_BUTTONS',
            'TOTK_AUDIO_PREFILL_MS', 'TOTK_LOCALE', 'TOTK_LANG', 'TOTK_DATA_DIR', 'TOTK_RUMBLE', 'TOTK_RUMBLE_GAIN', 'TOTK_GYRO',
            'TOTK_AUTOLOAD', 'TOTK_VK_SPLIT_PASS_DRAWS', 'TOTK_ADPF_GPU', 'TOTK_LOW_MEMORY', 'TOTK_FPS60_HYSTERESIS',
@@ -122,6 +123,12 @@ class SettingsTests(unittest.TestCase):
         self.assertIn('TOTK_ACQUIRE_SLACK=0', self.env(latency='responsive'))
         self.assertFalse(any(l.startswith('TOTK_GPU_TIME') for l in self.env(frame_rate='30')))   # 30 fps: the runtime's default
         self.assertIn('TOTK_SHADOW_RES=288', self.env(shadows='medium'))
+        self.assertIn('TOTK_SHADOW_CASCADES=3', self.env(shadow_cascades='3'))
+        self.assertFalse(any(l.startswith('TOTK_SHADOW_CASCADES') for l in self.env(shadow_cascades='4')))
+        self.assertIn('TOTK_POINT_SHADOWS=2', self.env(point_shadows='2'))
+        self.assertFalse(any(l.startswith('TOTK_POINT_SHADOWS') for l in self.env(point_shadows='default')))
+        self.assertIn('TOTK_FAR_CLAMP=8000', self.env(far_clamp='8000'))
+        self.assertFalse(any(l.startswith('TOTK_FAR_CLAMP') for l in self.env(far_clamp='off')))
         self.assertIn('TOTK_AUDIO_PREFILL_MS=10', self.env(audio_latency='low'))
         off = self.env(aa='off')
         self.assertIn('TOTK_FXAA=0', off); self.assertNotIn('TOTK_POST_AA=smaa', off)

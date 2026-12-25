@@ -62,6 +62,12 @@ public final class NativeModMenuBridge implements ModMenuBridge {
         tweaks.swimSpeed2x = prefs.getBoolean("tweak_swim2x", false);
         tweaks.highJump = prefs.getBoolean("tweak_high_jump", false);
         tweaks.fastGlide = prefs.getBoolean("tweak_fast_glide", false);
+        tweaks.noFog = prefs.getBoolean("tweak_no_fog", true);
+        int defaultSpeed = tweaks.swimSpeed2x ? 2 : 1;
+        tweaks.moveSpeedMult = prefs.getInt("tweak_move_speed", defaultSpeed);
+        if (tweaks.moveSpeedMult != 1 && tweaks.moveSpeedMult != 2 && tweaks.moveSpeedMult != 3) {
+            tweaks.moveSpeedMult = 1;
+        }
     }
 
     private void saveState() {
@@ -73,9 +79,11 @@ public final class NativeModMenuBridge implements ModMenuBridge {
                 .putBoolean("lock_unbreakable", locks.unbreakableWeapons)
                 .putBoolean("lock_zonai_dur", locks.infiniteZonaiDurability)
                 .putInt("tweak_dmg", tweaks.damageMultiplier)
-                .putBoolean("tweak_swim2x", tweaks.swimSpeed2x)
+                .putBoolean("tweak_swim2x", tweaks.moveSpeedMult >= 2)
+                .putInt("tweak_move_speed", tweaks.moveSpeedMult)
                 .putBoolean("tweak_high_jump", tweaks.highJump)
                 .putBoolean("tweak_fast_glide", tweaks.fastGlide)
+                .putBoolean("tweak_no_fog", tweaks.noFog)
                 .apply();
     }
 
@@ -91,9 +99,11 @@ public final class NativeModMenuBridge implements ModMenuBridge {
                     locks.infiniteZonaiDurability);
             ModMenuNative.nativeSetTweaks(
                     tweaks.damageMultiplier,
-                    tweaks.swimSpeed2x,
+                    tweaks.moveSpeedMult >= 2,
                     tweaks.highJump,
                     tweaks.fastGlide);
+            ModMenuNative.nativeSetNoFog(tweaks.noFog);
+            ModMenuNative.nativeSetMoveSpeed(tweaks.moveSpeedMult);
         } catch (Throwable ignored) {
         }
     }
@@ -417,9 +427,11 @@ public final class NativeModMenuBridge implements ModMenuBridge {
     @Override
     public ActionResult applyTweaks(TweaksState next) {
         tweaks.damageMultiplier = next.damageMultiplier;
-        tweaks.swimSpeed2x = next.swimSpeed2x;
+        tweaks.moveSpeedMult = (next.moveSpeedMult == 2 || next.moveSpeedMult == 3) ? next.moveSpeedMult : 1;
+        tweaks.swimSpeed2x = tweaks.moveSpeedMult >= 2;
         tweaks.highJump = next.highJump;
         tweaks.fastGlide = next.fastGlide;
+        tweaks.noFog = next.noFog;
         saveState();
         if (!ModMenuNative.isLoaded()) {
             return new ActionResult(false, true, "Saved tweak state (runtime offline)");
@@ -430,10 +442,25 @@ public final class NativeModMenuBridge implements ModMenuBridge {
                     tweaks.swimSpeed2x,
                     tweaks.highJump,
                     tweaks.fastGlide);
+            String rawFog = ModMenuNative.nativeSetNoFog(tweaks.noFog);
+            String rawSpeed = ModMenuNative.nativeSetMoveSpeed(tweaks.moveSpeedMult);
             JSONObject obj = new JSONObject(raw == null ? "{}" : raw);
-            boolean ok = obj.optBoolean("ok", true);
-            boolean stubbed = obj.optBoolean("stubbed", false);
-            String msg = obj.optString("message", "Tweaks saved & applied live");
+            JSONObject fogObj = new JSONObject(rawFog == null ? "{}" : rawFog);
+            JSONObject speedObj = new JSONObject(rawSpeed == null ? "{}" : rawSpeed);
+            boolean ok = obj.optBoolean("ok", true)
+                    && fogObj.optBoolean("ok", true)
+                    && speedObj.optBoolean("ok", true);
+            boolean stubbed = obj.optBoolean("stubbed", false)
+                    || fogObj.optBoolean("stubbed", false)
+                    || speedObj.optBoolean("stubbed", false);
+            String msg;
+            if (!fogObj.optBoolean("ok", true)) {
+                msg = fogObj.optString("message", "No Fog hook unavailable");
+            } else if (!speedObj.optBoolean("ok", true)) {
+                msg = speedObj.optString("message", "Speed hook unavailable");
+            } else {
+                msg = obj.optString("message", "Tweaks saved & applied live");
+            }
             return new ActionResult(ok, stubbed, msg);
         } catch (Throwable t) {
             return new ActionResult(false, true, "Tweak hook unavailable");

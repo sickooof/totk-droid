@@ -120,6 +120,8 @@ public interface ModMenuBridge {
         public boolean swimSpeed2x;
         public boolean highJump;
         public boolean fastGlide;
+        public boolean noFog = true;
+        public int moveSpeedMult = 1;
 
         public TweaksState copy() {
             TweaksState s = new TweaksState();
@@ -127,6 +129,8 @@ public interface ModMenuBridge {
             s.swimSpeed2x = swimSpeed2x;
             s.highJump = highJump;
             s.fastGlide = fastGlide;
+            s.noFog = noFog;
+            s.moveSpeedMult = moveSpeedMult;
             return s;
         }
     }

@@ -13,7 +13,7 @@ static inline void totk_android_memory_defaults(void) {
     const char *enabled = getenv("TOTK_LOW_MEMORY");
     if (!enabled) return;
     if (!strcmp(enabled, "2")) {
-        /* Balanced profile for 12 GB devices: keeps descriptor compaction and empty-block freeing
+        /* Balanced profile for 8+ GB devices: keeps descriptor compaction and empty-block freeing
          * while retaining shader prewarm and larger staging/recorder budgets to minimize stutter. */
         setenv("TOTK_VK_STAGING_RETAIN_MB", "16", 0);
         setenv("TOTK_VK_WB_AUTO_STAGING_MB", "24", 0);
@@ -24,7 +24,7 @@ static inline void totk_android_memory_defaults(void) {
         setenv("TOTK_VK_DESC_COMPACT", "1", 0);
         setenv("TOTK_PSO_PREWARM", "1", 0);
         setenv("TOTK_SEED_WARM_MB", "32", 0);
-        fprintf(stderr, "[totk-memory] balanced 12GB host retention: staging=%s MiB/slot, write-back staging=%s MiB, recorder=%s MiB, free-empty-image-blocks=%s, compact-descriptors=%s, pipeline-prewarm=%s, seed-warm=%s MiB, image-block=%s MiB, image-pack=%s\n",
+        fprintf(stderr, "[totk-memory] balanced 8+GB host retention: staging=%s MiB/slot, write-back staging=%s MiB, recorder=%s MiB, free-empty-image-blocks=%s, compact-descriptors=%s, pipeline-prewarm=%s, seed-warm=%s MiB, image-block=%s MiB, image-pack=%s\n",
                 getenv("TOTK_VK_STAGING_RETAIN_MB"), getenv("TOTK_VK_WB_AUTO_STAGING_MB"),
                 getenv("TOTK_VK_REC_MEMORY_MB"), getenv("TOTK_VK_IMAGE_FREE_EMPTY"),
                 getenv("TOTK_VK_DESC_COMPACT"), getenv("TOTK_PSO_PREWARM"), getenv("TOTK_SEED_WARM_MB"),
@@ -32,8 +32,8 @@ static inline void totk_android_memory_defaults(void) {
         return;
     }
     if (strcmp(enabled, "1")) return;
-    /* Explicit developer values win. Upload bursts may exceed the retained capacity while active;
-     * the existing slot-fence retirement path releases their surplus once they are safe to reuse. */
+    /* Tighter 6+ GB profile; explicit developer values win. Upload bursts may exceed retained capacity
+     * while active; the existing slot-fence retirement path releases surplus once safe to reuse. */
     setenv("TOTK_VK_STAGING_RETAIN_MB", "8", 0);
     setenv("TOTK_VK_WB_AUTO_STAGING_MB", "12", 0);
     setenv("TOTK_VK_REC_MEMORY_MB", "32", 0);
@@ -43,7 +43,7 @@ static inline void totk_android_memory_defaults(void) {
     setenv("TOTK_VK_DESC_COMPACT", "1", 0);
     setenv("TOTK_PSO_PREWARM", "0", 0);
     setenv("TOTK_SEED_WARM_MB", "16", 0);
-    fprintf(stderr, "[totk-memory] low-memory host retention: staging=%s MiB/slot, write-back staging=%s MiB, recorder=%s MiB, free-empty-image-blocks=%s, compact-descriptors=%s, pipeline-prewarm=%s, seed-warm=%s MiB, image-block=%s MiB, image-pack=%s\n",
+    fprintf(stderr, "[totk-memory] low-memory 6+GB host retention: staging=%s MiB/slot, write-back staging=%s MiB, recorder=%s MiB, free-empty-image-blocks=%s, compact-descriptors=%s, pipeline-prewarm=%s, seed-warm=%s MiB, image-block=%s MiB, image-pack=%s\n",
             getenv("TOTK_VK_STAGING_RETAIN_MB"), getenv("TOTK_VK_WB_AUTO_STAGING_MB"),
             getenv("TOTK_VK_REC_MEMORY_MB"), getenv("TOTK_VK_IMAGE_FREE_EMPTY"),
             getenv("TOTK_VK_DESC_COMPACT"), getenv("TOTK_PSO_PREWARM"), getenv("TOTK_SEED_WARM_MB"),

@@ -1425,7 +1425,9 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             case Settings.PERFORMANCE:
                 keys.addAll(Arrays.asList("frame_rate", "frame_gen", "render_res", "latency", "gpu_feed", "low_memory"));
                 break;
-            case Settings.PICTURE: keys.addAll(Arrays.asList("upscaler", "sharpness", "aa", "shadows")); break;
+            case Settings.PICTURE:
+                keys.addAll(Arrays.asList("upscaler", "sharpness", "aa", "shadows", "shadow_cascades", "point_shadows", "far_clamp", "color_preset"));
+                break;
             default:
                 keys.addAll(Arrays.asList("console_mode", "aspect_ratio", "native_hud", "overlay", "overlay_pos"));
                 if (SettingsStore.secondaryDisplay(this)) keys.add("second_screen");
@@ -1457,10 +1459,12 @@ public final class SetupActivity extends Activity implements SetupService.Listen
     /** One option row: a ‹ value › selector, or the sharpness slider bound to the current upscaler's value. */
     private void settingRow(LinearLayout parent, String key) {
         String labelKey = key.equals("sharpness") ? "sharpness_fsr" : key;
-        // Performance rows share the space below the preset cards.
-        boolean performance = Settings.option(labelKey).tab.equals(Settings.PERFORMANCE);
+        // Performance and Picture rows share the panel space cleanly without clipping.
+        String tab = Settings.option(labelKey).tab;
+        boolean performance = tab.equals(Settings.PERFORMANCE);
+        boolean picture = tab.equals(Settings.PICTURE);
         Widgets.Row row = listRow(parent, "opt:" + key, Strings.optionLabel(labelKey), Strings.optionHint(labelKey),
-                performance ? 76 : 92, performance ? 6 : 18);
+                picture ? 68 : performance ? 76 : 92, picture ? 5 : performance ? 6 : 18);
         row.setFocusableInTouchMode(true);   // a tap selects the row (and shows its detail); the arrows change it
         if (key.equals("sharpness")) {
             Widgets.Slider slider = new Widgets.Slider(this, row, value -> {
@@ -1558,6 +1562,10 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             case "sharpness_fsr": case "sharpness_sgsr": return 1;
             case "aa": return value.equals("smaa") ? 2 : value.equals("fxaa") ? 1 : 0;
             case "shadows": return value.equals("high") ? 3 : value.equals("medium") ? 2 : 1;
+            case "shadow_cascades": return value.equals("4") ? 3 : value.equals("3") ? 2 : 1;
+            case "point_shadows": return value.equals("default") ? 3 : value.equals("4") ? 2 : 1;
+            case "far_clamp": return value.equals("off") ? 3 : value.equals("12000") ? 2 : 1;
+            case "color_preset": return value.equals("off") ? 0 : 1;
             case "console_mode": return value.equals("docked") ? 4 : 2;
             case "native_hud": return value.equals("on") ? 1 : 0;
             case "overlay": return value.equals("full") ? 1 : 0;
@@ -1589,8 +1597,8 @@ public final class SetupActivity extends Activity implements SetupService.Listen
             String value = settings.get(key);
             detailTitle.setText(Strings.optionLabel(key));
             detailText.setText(Strings.optionText(key));
-            detailDiagram.setVisibility(View.VISIBLE);
-            detailDiagram.show(key, settings, SettingsStore.secondaryDisplay(this));
+            detailDiagram.setVisibility(Diagram.height(key) > 0 ? View.VISIBLE : View.GONE);
+            if (Diagram.height(key) > 0) detailDiagram.show(key, settings, SettingsStore.secondaryDisplay(this));
             if (!Settings.option(key).tab.equals(Settings.CONTROLS)) fact(Strings.GPU_COST, new Widgets.Meter(this).set(cost(key, value)));
             switch (key) {
                 case "frame_rate":

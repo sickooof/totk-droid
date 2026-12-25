@@ -9,6 +9,7 @@
 #include "host_os.h"
 #include "mod_cheats_v143.h"
 #include "mod_pack_v143.h"
+#include "mod_map_v143.h"
 #include "runtime.h"
 #include <errno.h>
 #include <jni.h>
@@ -36,6 +37,9 @@ enum {
     MM_F_BATTERY_TYPE = 0xc1ee50u,
     MM_F_FLAG_BOOL = 0x3d01a0u,
     MM_F_REFILL = 0x1fa4fecu,
+    MM_GD_T_BOOL = 0x008u,
+    MM_GD_T_BOOL_STRIDE = 0x18u,
+    MM_GD_T_BOOL_VAL = 0x16u,
     MM_GD_T_INT = 0x0c8u,
     MM_GD_T_INT_STRIDE = 0x28u,
     MM_GD_T_INT_VAL = 0x1cu,
@@ -43,6 +47,9 @@ enum {
     MM_GD_T_INTARR_STRIDE = 0x40u,
     MM_GD_T_INTARR_CNT = 0x20u,
     MM_GD_T_INTARR_DATA = 0x28u,
+    MM_GD_T_ENUM = 0x248u,
+    MM_GD_T_ENUM_STRIDE = 0x38u,
+    MM_GD_T_ENUM_VAL = 0x1cu,
     MM_GD_T_STRARR = 0x668u,
     MM_GD_T_STRARR_STRIDE = 0x90u,
     MM_GD_T_STRARR_CNT = 0x70u,
@@ -62,8 +69,10 @@ static struct {
     int tweak_swim2x;
     int tweak_high_jump;
     int tweak_fast_glide;
+    int tweak_no_fog;
+    int tweak_move_speed;
     int offsets_configured;
-} g_mod = {0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0};
+} g_mod = {0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0};
 
 typedef struct {
     int active;
@@ -589,6 +598,48 @@ static int mm_pack_set_stack_cat(
     return 1;
 }
 
+static int mm_pack_unlock_map(uint64_t g, char *msg, size_t msg_sz) {
+    uint32_t shrines_opened = 0, roots_opened = 0, bools_set = 0;
+
+    for (unsigned i = 0; i < MM_MAP_SHRINE_ENUMS_COUNT; i++) {
+        uint64_t e = mm_gd_lookup(g, MM_GD_T_ENUM, MM_GD_T_ENUM_STRIDE, MM_MAP_SHRINE_ENUMS[i]);
+        if (!e) continue;
+        uint32_t cur = 0;
+        if (!mm_rd(e + MM_GD_T_ENUM_VAL, &cur, 4)) continue;
+        /* Only promote Hidden/Appear -> Open; preserve Enter and Clear! */
+        if (cur == MM_ENUM_HIDDEN || cur == MM_ENUM_APPEAR) {
+            uint32_t val = MM_ENUM_OPEN;
+            if (mm_wr(e + MM_GD_T_ENUM_VAL, &val, 4)) shrines_opened++;
+        }
+    }
+
+    for (unsigned i = 0; i < MM_MAP_LIGHTROOT_ENUMS_COUNT; i++) {
+        uint64_t e = mm_gd_lookup(g, MM_GD_T_ENUM, MM_GD_T_ENUM_STRIDE, MM_MAP_LIGHTROOT_ENUMS[i]);
+        if (!e) continue;
+        uint32_t cur = 0;
+        if (!mm_rd(e + MM_GD_T_ENUM_VAL, &cur, 4)) continue;
+        if (cur != MM_ENUM_OPEN) {
+            uint32_t val = MM_ENUM_OPEN;
+            if (mm_wr(e + MM_GD_T_ENUM_VAL, &val, 4)) roots_opened++;
+        }
+    }
+
+    for (unsigned i = 0; i < MM_MAP_BOOLS_COUNT; i++) {
+        uint64_t e = mm_gd_lookup(g, MM_GD_T_BOOL, MM_GD_T_BOOL_STRIDE, MM_MAP_BOOLS[i]);
+        if (!e) continue;
+        uint8_t cur = 0;
+        if (!mm_rd(e + MM_GD_T_BOOL_VAL, &cur, 1)) continue;
+        if (!(cur & 1u)) {
+            uint8_t val = (uint8_t)(cur | 1u);
+            if (mm_wr(e + MM_GD_T_BOOL_VAL, &val, 1)) bools_set++;
+        }
+    }
+
+    snprintf(msg, msg_sz, "Map unlocked: +%u shrines, +%u lightroots, +%u flags. Save & reload!",
+             (unsigned)shrines_opened, (unsigned)roots_opened, (unsigned)bools_set);
+    return 1;
+}
+
 static int mm_exec_grant_pack(uintptr_t main_base, const char *pack_key, char *msg, size_t msg_sz) {
     if (!mm_guard_v143(main_base)) {
         snprintf(msg, msg_sz, "1.4.3 GameData guard check failed");
@@ -618,6 +669,9 @@ static int mm_exec_grant_pack(uintptr_t main_base, const char *pack_key, char *m
     if (!strcmp(pack_key, "keyitems")) {
         return mm_pack_set_stack_cat(g, part, "KeyItem", "Key Items (3)",
                                      MM_PACK_KEY_ITEMS, MM_PACK_KEY_ITEMS_COUNT, 100u, msg, msg_sz);
+    }
+    if (!strcmp(pack_key, "map")) {
+        return mm_pack_unlock_map(g, msg, msg_sz);
     }
     snprintf(msg, msg_sz, "Unknown pack: %s", pack_key);
     return 0;
@@ -1005,7 +1059,10 @@ static jstring JNICALL mod_menu_native_set_tweaks(
     g_mod.tweak_high_jump = high_jump ? 1 : 0;
     g_mod.tweak_fast_glide = fast_glide ? 1 : 0;
     mc_set_flag(MC_FLAG_DMG_MULT, dm == 1 ? 0u : (uint32_t)dm);
-    mc_set_flag(MC_FLAG_SPEED2X, (uint32_t)g_mod.tweak_swim2x);
+    if (g_mod.tweak_move_speed != 3 || !swim2x) {
+        g_mod.tweak_move_speed = swim2x ? 2 : 1;
+        mc_set_flag(MC_FLAG_SPEED2X, (uint32_t)g_mod.tweak_move_speed);
+    }
     mc_set_flag(MC_FLAG_HIGH_JUMP, (uint32_t)g_mod.tweak_high_jump);
     mm_update_pending_flag_locked();
     pthread_mutex_unlock(&g_mod_mu);
@@ -1015,5 +1072,41 @@ static jstring JNICALL mod_menu_native_set_tweaks(
     snprintf(json, sizeof json,
              "{\"ok\":true,\"stubbed\":false,\"glideOk\":%s,\"message\":\"Tweaks applied live\"}",
              glide_ok ? "true" : "false");
+    return (*env)->NewStringUTF(env, json);
+}
+
+static jstring JNICALL mod_menu_native_set_no_fog(JNIEnv *env, jclass cls, jboolean enabled) {
+    (void)cls;
+    pthread_mutex_lock(&g_mod_mu);
+    g_mod.tweak_no_fog = enabled ? 1 : 0;
+    mc_set_flag(MC_FLAG_NO_FOG, (uint32_t)g_mod.tweak_no_fog);
+    pthread_mutex_unlock(&g_mod_mu);
+    int supported = mc_flag_supported(MC_FLAG_NO_FOG);
+    char json[160];
+    snprintf(json, sizeof json,
+             "{\"ok\":%s,\"stubbed\":%s,\"message\":\"%s\"}",
+             supported ? "true" : "false",
+             supported ? "false" : "true",
+             supported ? (enabled ? "No Fog enabled live" : "No Fog disabled (default fog restored)")
+                       : "No Fog hook unavailable on this build");
+    return (*env)->NewStringUTF(env, json);
+}
+
+static jstring JNICALL mod_menu_native_set_move_speed(JNIEnv *env, jclass cls, jint speed_mult) {
+    (void)cls;
+    int sp = (speed_mult == 2 || speed_mult == 3) ? (int)speed_mult : 1;
+    pthread_mutex_lock(&g_mod_mu);
+    g_mod.tweak_move_speed = sp;
+    g_mod.tweak_swim2x = (sp >= 2) ? 1 : 0;
+    mc_set_flag(MC_FLAG_SPEED2X, (uint32_t)sp);
+    pthread_mutex_unlock(&g_mod_mu);
+    int supported = mc_flag_supported(MC_FLAG_SPEED2X);
+    char json[160];
+    snprintf(json, sizeof json,
+             "{\"ok\":%s,\"stubbed\":%s,\"message\":\"%s%dx\"}",
+             supported ? "true" : "false",
+             supported ? "false" : "true",
+             supported ? "Movement speed (Run/Swim/Climb) set to " : "Speed hook unavailable; saved ",
+             sp);
     return (*env)->NewStringUTF(env, json);
 }

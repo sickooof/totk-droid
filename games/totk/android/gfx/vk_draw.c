@@ -7054,6 +7054,7 @@ static void shot(const tex_t *t, uint64_t n, const int crop[4]) {
 #include <dlfcn.h>
 #include "vk_present_spv.h"
 #include "vk_present_rotated_spv.h"
+#include "vk_present_grade_spv.h"
 #include "vk_present_fence.h"
 #include "vk_present_retire.h"
 #endif
@@ -9065,10 +9066,24 @@ static int pres_ahb_prepare(pres_ahb *a, uint32_t w, uint32_t h, int ubwc) {
     } else if (a->ahb_import) pres_ahb_free(a);
     return pres_ahb_alloc(a,w,h);
 }
+static int pres_grade_mode(void) {
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    const char *e = getenv("TOTK_COLOR_PRESET");
+    if (!e || !*e || !strcmp(e, "off")) cached = 0;
+    else if (!strcmp(e, "graded")) cached = 1;
+    else if (!strcmp(e, "hdr_vibrance")) cached = 2;
+    else if (!strcmp(e, "clarity_vivid")) cached = 3;
+    else if (!strcmp(e, "clarity")) cached = 4;
+    else cached = 0;
+    if (cached) LOGV("window present: color preset=%s (%d)", e, cached);
+    return cached;
+}
 static int pres_pipeline(unsigned rotation) {
     VkPipeline *pipe = rotation ? g_pres_rotated_pipe : g_pres_pipe;
     VkPipelineLayout *layout = rotation ? &g_pres_rotated_layout : &g_pres_layout;
     if (pipe[0] && pipe[1]) return 1;
+    int grade = pres_grade_mode();
     VkShaderModule modules[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkSamplerCreateInfo sci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR,
         .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -9088,13 +9103,12 @@ static int pres_pipeline(unsigned rotation) {
     if (vkCreatePipelineLayout(V.dev, &lci, NULL, layout)) goto fail;
     for (int i = 0; i < 2; i++) {
         VkShaderModuleCreateInfo sm = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-            .codeSize = i ? sizeof pres_frag_spv : rotation ? sizeof pres_rotated_vert_spv : sizeof pres_vert_spv,
-            .pCode = i ? pres_frag_spv : rotation ? pres_rotated_vert_spv : pres_vert_spv};
+            .codeSize = i ? (grade ? sizeof pres_grade_frag_spv : sizeof pres_frag_spv)
+                          : (rotation ? sizeof pres_rotated_vert_spv : sizeof pres_vert_spv),
+            .pCode = i ? (grade ? pres_grade_frag_spv : pres_frag_spv)
+                       : (rotation ? pres_rotated_vert_spv : pres_vert_spv)};
         if (vkCreateShaderModule(V.dev, &sm, NULL, &modules[i])) goto fail;
     }
-    VkPipelineShaderStageCreateInfo stages[2] = {
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = modules[0], .pName = "main"},
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = modules[1], .pName = "main"}};
     VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
     VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
@@ -9105,6 +9119,16 @@ static int pres_pipeline(unsigned rotation) {
     const VkDynamicState dynamic[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = dynamic};
     for (int i = 0; i < 2; i++) {
+        int32_t spec_vals[2] = {grade, i};
+        VkSpecializationMapEntry spec_entries[2] = {
+            {0, 0, sizeof(int32_t)},
+            {1, sizeof(int32_t), sizeof(int32_t)},
+        };
+        VkSpecializationInfo spec = {.mapEntryCount = 2, .pMapEntries = spec_entries, .dataSize = sizeof spec_vals, .pData = spec_vals};
+        VkPipelineShaderStageCreateInfo stages[2] = {
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = modules[0], .pName = "main"},
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = modules[1], .pName = "main",
+                .pSpecializationInfo = grade ? &spec : NULL}};
         VkFormat format = i ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
         VkPipelineRenderingCreateInfo rendering = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &format};
         VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rendering, .stageCount = 2, .pStages = stages,

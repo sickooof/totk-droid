@@ -169,18 +169,18 @@ final class TouchSettings {
     }
 
     private static final P[] PARAMS = {
-        new P("sensX", "Aim sensitivity X", 0.2f, 4f, 1.35f, 0.05f),
-        new P("sensY", "Aim sensitivity Y", 0.2f, 4f, 1.2f, 0.05f),
-        new P("curve", "Response curve (1 = linear)", 0.6f, 2f, 1.05f, 0.05f),
-        new P("offset", "Dead-zone compensation", 0f, 0.4f, 0.28f, 0.01f),
-        new P("smooth", "Smoothing (ms)", 0f, 60f, 10f, 1f),
-        new P("tau", "Fling time constant (ms)", 20f, 400f, 45f, 5f),
+        new P("sensX", "Aim sensitivity X", 0.2f, 4f, 1.60f, 0.05f),
+        new P("sensY", "Aim sensitivity Y", 0.2f, 4f, 1.40f, 0.05f),
+        new P("curve", "Response curve (1 = linear)", 0.6f, 2f, 0.85f, 0.05f),
+        new P("offset", "Dead-zone compensation", 0f, 0.4f, 0.26f, 0.01f),
+        new P("smooth", "Smoothing (ms)", 0f, 60f, 14f, 1f),
+        new P("tau", "Fling time constant (ms)", 20f, 400f, 55f, 5f),
         new P("cut", "Fling hard cut-off (ms)", 50f, 800f, 180f, 10f),
         new P("ramp", "Cut-off ramp to zero (ms)", 10f, 300f, 40f, 5f),
-        new P("minfling", "Minimum fling speed", 200f, 3000f, 600f, 50f),
+        new P("minfling", "Minimum fling speed", 200f, 3000f, 550f, 50f),
         new P("backlog", "Flick backlog (ms, 0 = off)", 0f, 600f, 0f, 10f),
         new P("headroom", "Aim headroom (x)", 1f, 4f, 1f, 0.25f),
-        new P("btnOp", "Button opacity (%)", 10f, 100f, 50f, 5f),
+        new P("btnOp", "Button opacity (%)", 10f, 100f, 40f, 5f),
         new P("txtOp", "Text and icon opacity (%)", 10f, 100f, 100f, 5f),
         new P("stickSensX", "Virtual right-stick sensitivity X", 0.2f, 4f, 0.85f, 0.05f),
         new P("stickSensY", "Virtual right-stick sensitivity Y", 0.2f, 4f, 0.75f, 0.05f),
@@ -277,9 +277,10 @@ final class TouchSettings {
         col.addView(presetBtn, 0);
 
         col.addView(check(a, sp, "invertY", false, "Invert vertical aim", changed));
-        col.addView(check(a, sp, "showRStick", true, "Show Right Virtual Joystick", changed));
+        col.addView(check(a, sp, "showRStick", false, "Show Right Virtual Joystick", changed));
         col.addView(check(a, sp, "swipeLook", true, "Swipe-to-look (full right side in Mobile layout)", changed));
-        col.addView(check(a, sp, "gyroEnabled", true, "Enable Gyro aiming (coexists with touch camera)", changed));
+        col.addView(check(a, sp, "gyroEnabled", false, "Enable Gyro aiming (coexists with touch camera)", changed));
+        col.addView(check(a, sp, "longPressLock", true, "Long-press (1.2s) to lock B & Gyro (off = tap to lock)", changed));
 
         ScrollView sv = new ScrollView(a);
         sv.addView(col);
@@ -297,6 +298,7 @@ final class TouchSettings {
                     e.remove("showRStick");
                     e.remove("swipeLook");
                     e.remove("gyroEnabled");
+                    e.remove("longPressLock");
                     e.remove("layoutPreset");
                     e.apply();
                     changed.run();
