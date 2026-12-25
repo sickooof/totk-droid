@@ -169,11 +169,11 @@ final class TouchSettings {
     }
 
     private static final P[] PARAMS = {
-        new P("sensX", "Aim sensitivity X", 0.2f, 4f, 1.25f, 0.05f),
-        new P("sensY", "Aim sensitivity Y", 0.2f, 4f, 1.1f, 0.05f),
+        new P("sensX", "Aim sensitivity X", 0.2f, 4f, 1.35f, 0.05f),
+        new P("sensY", "Aim sensitivity Y", 0.2f, 4f, 1.2f, 0.05f),
         new P("curve", "Response curve (1 = linear)", 0.6f, 2f, 1.05f, 0.05f),
-        new P("offset", "Dead-zone compensation", 0f, 0.4f, 0.26f, 0.01f),
-        new P("smooth", "Smoothing (ms)", 0f, 60f, 6f, 1f),
+        new P("offset", "Dead-zone compensation", 0f, 0.4f, 0.28f, 0.01f),
+        new P("smooth", "Smoothing (ms)", 0f, 60f, 10f, 1f),
         new P("tau", "Fling time constant (ms)", 20f, 400f, 45f, 5f),
         new P("cut", "Fling hard cut-off (ms)", 50f, 800f, 180f, 10f),
         new P("ramp", "Cut-off ramp to zero (ms)", 10f, 300f, 40f, 5f),

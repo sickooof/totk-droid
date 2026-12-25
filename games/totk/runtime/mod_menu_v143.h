@@ -8,6 +8,7 @@
 #include "companion.h"
 #include "host_os.h"
 #include "mod_cheats_v143.h"
+#include "mod_pack_v143.h"
 #include "runtime.h"
 #include <errno.h>
 #include <jni.h>
@@ -351,6 +352,8 @@ static int mm_exec_add_item(uintptr_t main_base, const char *cat_key, const char
     }
 
     if (spec->stackable) {
+        int32_t max_stack = (!strcmp(actor, "Item_Ore_M") || !strcmp(actor, "Item_Ore_L") ||
+                             !strcmp(actor, "Energy_Material_01")) ? 999999 : 999;
         char stock_flag[96];
         uint64_t stock_data = 0;
         uint32_t stock_cnt = 0;
@@ -366,9 +369,10 @@ static int mm_exec_add_item(uintptr_t main_base, const char *cat_key, const char
                 int32_t cur_stock = 0;
                 uint64_t saddr = stock_data + (uint64_t)(base + i) * 4u;
                 if (!mm_rd(saddr, &cur_stock, 4)) break;
-                int32_t next = cur_stock + (add_count > 0 ? add_count : 1);
-                if (next < 1) next = 1;
-                if (next > 999) next = 999;
+                int64_t next64 = (int64_t)cur_stock + (int64_t)(add_count > 0 ? add_count : 1);
+                if (next64 < 1) next64 = 1;
+                if (next64 > max_stack) next64 = max_stack;
+                int32_t next = (int32_t)next64;
                 if (!mm_wr(saddr, &next, 4)) {
                     snprintf(msg, msg_sz, "Could not update stock");
                     return 0;
@@ -394,13 +398,15 @@ static int mm_exec_add_item(uintptr_t main_base, const char *cat_key, const char
                 return 0;
             }
             if (spec->stackable) {
+                int32_t max_stack = (!strcmp(actor, "Item_Ore_M") || !strcmp(actor, "Item_Ore_L") ||
+                                     !strcmp(actor, "Energy_Material_01")) ? 999999 : 999;
                 char stock_flag[96];
                 uint64_t stock_data = 0;
                 uint32_t stock_cnt = 0;
                 snprintf(stock_flag, sizeof stock_flag, "Pouch.%s.Content.StockNum", spec->pouch_cat);
                 if (mm_gd_intarr(g, stock_flag, &stock_data, &stock_cnt) && stock_cnt >= 2u * spec->slots) {
                     int32_t qty = add_count > 0 ? add_count : 1;
-                    if (qty > 999) qty = 999;
+                    if (qty > max_stack) qty = max_stack;
                     mm_wr(stock_data + (uint64_t)(base + i) * 4u, &qty, 4);
                 }
             } else {
@@ -452,6 +458,168 @@ static int mm_exec_add_item(uintptr_t main_base, const char *cat_key, const char
     }
 
     snprintf(msg, msg_sz, "That pouch has no free slot");
+    return 0;
+}
+
+static int mm_pack_unlock_armor(uint64_t g, uint32_t part, char *msg, size_t msg_sz) {
+    const uint32_t slots = 150u;
+    const uint32_t base = part * slots;
+    uint64_t names_data = 0, color_data = 0;
+    uint32_t names_cnt = 0, color_cnt = 0;
+    if (!mm_gd_strarr(g, "Pouch.Armor.Content.Name", &names_data, &names_cnt) || names_cnt < 2u * slots) {
+        snprintf(msg, msg_sz, "Armor pouch table unavailable");
+        return 0;
+    }
+    int has_color = mm_gd_intarr(g, "Pouch.Armor.Content.ColorVariation", &color_data, &color_cnt) &&
+                    color_cnt >= 2u * slots;
+
+    char existing[150][64];
+    int free_slots[150];
+    uint32_t free_n = 0;
+    memset(existing, 0, sizeof existing);
+    for (uint32_t i = 0; i < slots; i++) {
+        if (mm_read_strarr_slot(names_data, base + i, existing[i], NULL, NULL) &&
+            (existing[i][0] == '\0' || !strcmp(existing[i], "None"))) {
+            free_slots[free_n++] = (int)i;
+        }
+    }
+
+    uint32_t added = 0, owned = 0, full = 0, fi = 0;
+    for (unsigned k = 0; k < MM_PACK_ARMOR_COUNT; k++) {
+        const char *actor = MM_PACK_ARMOR[k];
+        int found = 0;
+        for (uint32_t i = 0; i < slots; i++) {
+            if (!strcmp(existing[i], actor)) { found = 1; break; }
+        }
+        if (found) { owned++; continue; }
+        if (fi >= free_n) { full = 1; break; }
+        uint32_t slot = (uint32_t)free_slots[fi++];
+        char cur[64], zbuf[64];
+        uint64_t buf = 0;
+        int32_t cap = 0;
+        size_t alen = strlen(actor);
+        if (!mm_read_strarr_slot(names_data, base + slot, cur, &buf, &cap) || (size_t)cap <= alen) continue;
+        memset(zbuf, 0, sizeof zbuf);
+        memcpy(zbuf, actor, alen + 1);
+        if (!mm_wr(buf, zbuf, alen + 1)) continue;
+        if (has_color) {
+            uint32_t def_col = MM_ARMOR_DEFAULT_COLOR;
+            mm_wr(color_data + (uint64_t)(base + slot) * 4u, &def_col, 4);
+        }
+        snprintf(existing[slot], sizeof existing[slot], "%s", actor);
+        added++;
+    }
+    if (full) {
+        snprintf(msg, msg_sz, "Armor: +%u added, %u owned (pouch full)", (unsigned)added, (unsigned)owned);
+    } else {
+        snprintf(msg, msg_sz, "Armor: +%u added (%u already owned). Save in-game!", (unsigned)added, (unsigned)owned);
+    }
+    return added > 0 || owned > 0;
+}
+
+static int mm_pack_set_stack_cat(
+        uint64_t g, uint32_t part, const char *pouch_cat, const char *label,
+        const ModPackItem *items, unsigned count, uint32_t slots, char *msg, size_t msg_sz) {
+    if (slots > 255u) return 0;
+    char name_flag[96], stock_flag[96];
+    snprintf(name_flag, sizeof name_flag, "Pouch.%s.Content.Name", pouch_cat);
+    snprintf(stock_flag, sizeof stock_flag, "Pouch.%s.Content.StockNum", pouch_cat);
+    uint64_t names_data = 0, stock_data = 0;
+    uint32_t names_cnt = 0, stock_cnt = 0;
+    if (!mm_gd_strarr(g, name_flag, &names_data, &names_cnt) || names_cnt < 2u * slots ||
+        !mm_gd_intarr(g, stock_flag, &stock_data, &stock_cnt) || stock_cnt < 2u * slots) {
+        snprintf(msg, msg_sz, "%s pouch table unavailable", label);
+        return 0;
+    }
+
+    const uint32_t base = part * slots;
+    char existing[255][64];
+    int free_slots[255];
+    uint32_t free_n = 0;
+    memset(existing, 0, sizeof existing);
+    for (uint32_t i = 0; i < slots; i++) {
+        if (mm_read_strarr_slot(names_data, base + i, existing[i], NULL, NULL) &&
+            (existing[i][0] == '\0' || !strcmp(existing[i], "None"))) {
+            free_slots[free_n++] = (int)i;
+        }
+    }
+
+    uint32_t updated = 0, added = 0, skipped_full = 0, fi = 0;
+    for (unsigned k = 0; k < count; k++) {
+        const char *actor = items[k].actor;
+        int32_t max_stack = (!strcmp(actor, "Item_Ore_M") || !strcmp(actor, "Item_Ore_L") ||
+                             !strcmp(actor, "Energy_Material_01")) ? 999999 : 999;
+        int32_t target = items[k].target;
+        if (target < 1) target = 1;
+        if (target > max_stack) target = max_stack;
+
+        int found_idx = -1;
+        for (uint32_t i = 0; i < slots; i++) {
+            if (!strcmp(existing[i], actor)) { found_idx = (int)i; break; }
+        }
+        if (found_idx >= 0) {
+            int32_t cur_stock = 0;
+            uint64_t saddr = stock_data + (uint64_t)(base + (uint32_t)found_idx) * 4u;
+            if (mm_rd(saddr, &cur_stock, 4) && cur_stock < target) {
+                if (mm_wr(saddr, &target, 4)) updated++;
+            }
+            continue;
+        }
+        if (fi >= free_n) { skipped_full++; continue; }
+        uint32_t slot = (uint32_t)free_slots[fi++];
+        char cur[64], zbuf[64];
+        uint64_t buf = 0;
+        int32_t cap = 0;
+        size_t alen = strlen(actor);
+        if (!mm_read_strarr_slot(names_data, base + slot, cur, &buf, &cap) || (size_t)cap <= alen) continue;
+        memset(zbuf, 0, sizeof zbuf);
+        memcpy(zbuf, actor, alen + 1);
+        if (!mm_wr(buf, zbuf, alen + 1)) continue;
+        mm_wr(stock_data + (uint64_t)(base + slot) * 4u, &target, 4);
+        snprintf(existing[slot], sizeof existing[slot], "%s", actor);
+        added++;
+    }
+    if (skipped_full) {
+        snprintf(msg, msg_sz, "%s: +%u added, %u raised (%u no slot)",
+                 label, (unsigned)added, (unsigned)updated, (unsigned)skipped_full);
+    } else {
+        snprintf(msg, msg_sz, "%s: +%u added, %u raised. Save in-game!",
+                 label, (unsigned)added, (unsigned)updated);
+    }
+    return 1;
+}
+
+static int mm_exec_grant_pack(uintptr_t main_base, const char *pack_key, char *msg, size_t msg_sz) {
+    if (!mm_guard_v143(main_base)) {
+        snprintf(msg, msg_sz, "1.4.3 GameData guard check failed");
+        return 0;
+    }
+    uint64_t g = mm_gd_mgr(main_base);
+    uint32_t part = 0;
+    if (!g || !mm_pouch_part(main_base, &part)) {
+        snprintf(msg, msg_sz, "Load a save first");
+        return 0;
+    }
+    if (!pack_key) {
+        snprintf(msg, msg_sz, "Invalid pack");
+        return 0;
+    }
+    if (!strcmp(pack_key, "armor")) {
+        return mm_pack_unlock_armor(g, part, msg, msg_sz);
+    }
+    if (!strcmp(pack_key, "materials")) {
+        return mm_pack_set_stack_cat(g, part, "Material", "Materials",
+                                     MM_PACK_MATERIALS, MM_PACK_MATERIALS_COUNT, 255u, msg, msg_sz);
+    }
+    if (!strcmp(pack_key, "zonai")) {
+        return mm_pack_set_stack_cat(g, part, "SpecialParts", "Zonai",
+                                     MM_PACK_ZONAI, MM_PACK_ZONAI_COUNT, 30u, msg, msg_sz);
+    }
+    if (!strcmp(pack_key, "keyitems")) {
+        return mm_pack_set_stack_cat(g, part, "KeyItem", "Key Items (3)",
+                                     MM_PACK_KEY_ITEMS, MM_PACK_KEY_ITEMS_COUNT, 100u, msg, msg_sz);
+    }
+    snprintf(msg, msg_sz, "Unknown pack: %s", pack_key);
     return 0;
 }
 
@@ -616,6 +784,8 @@ static void mod_menu_tick(uintptr_t main_base, uint64_t frame) {
             ok = mm_exec_rupees(main_base, req.delta, req.set_max, &rupees, msg, sizeof msg);
         } else if (req.kind == 2) {
             ok = mm_exec_add_item(main_base, req.category, req.actor, req.count, msg, sizeof msg);
+        } else if (req.kind == 3) {
+            ok = mm_exec_grant_pack(main_base, req.category, msg, sizeof msg);
         }
 
         pthread_mutex_lock(&g_mod_mu);
@@ -676,7 +846,7 @@ static int mm_dispatch_req(int kind, int delta, int set_max, const char *cat, co
 
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_nsec += 160 * 1000000L;
+    ts.tv_nsec += 400 * 1000000L;
     if (ts.tv_nsec >= 1000000000L) {
         ts.tv_sec += 1;
         ts.tv_nsec -= 1000000000L;
@@ -746,6 +916,22 @@ static jstring JNICALL mod_menu_native_add_item(JNIEnv *env, jclass cls, jstring
     }
     if (cat) (*env)->ReleaseStringUTFChars(env, category, cat);
     if (act) (*env)->ReleaseStringUTFChars(env, actor, act);
+    char json[256];
+    snprintf(json, sizeof json, "{\"ok\":%s,\"stubbed\":false,\"message\":\"%s\"}", ok ? "true" : "false", msg);
+    return (*env)->NewStringUTF(env, json);
+}
+
+static jstring JNICALL mod_menu_native_grant_pack(JNIEnv *env, jclass cls, jstring pack_key) {
+    (void)cls;
+    const char *pk = pack_key ? (*env)->GetStringUTFChars(env, pack_key, NULL) : NULL;
+    int ok = 0, unused = 0;
+    char msg[160] = {0};
+    if (pk && *pk) {
+        mm_dispatch_req(3, 0, 0, pk, NULL, 0, &ok, &unused, msg, sizeof msg);
+    } else {
+        snprintf(msg, sizeof msg, "Invalid pack selection");
+    }
+    if (pk) (*env)->ReleaseStringUTFChars(env, pack_key, pk);
     char json[256];
     snprintf(json, sizeof json, "{\"ok\":%s,\"stubbed\":false,\"message\":\"%s\"}", ok ? "true" : "false", msg);
     return (*env)->NewStringUTF(env, json);

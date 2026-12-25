@@ -332,9 +332,15 @@ public final class NativeModMenuBridge implements ModMenuBridge {
 
     @Override
     public ActionResult addItem(ItemEntry item, SnapshotState snapshot) {
+        return addItemCount(item, item != null ? item.defaultAdd : 1, snapshot);
+    }
+
+    @Override
+    public ActionResult addItemCount(ItemEntry item, int count, SnapshotState snapshot) {
         if (item == null) {
             return new ActionResult(false, false, "Select an item first");
         }
+        int safeCount = Math.max(1, Math.min(999999, count));
         if (snapshot != null && snapshot.ready) {
             int used = snapshot.usedSlots.getOrDefault(item.category, 0);
             int cap = snapshot.maxSlots.getOrDefault(item.category, item.category.defaultSlotCap);
@@ -347,7 +353,7 @@ public final class NativeModMenuBridge implements ModMenuBridge {
             return new ActionResult(false, true, "Runtime library not loaded");
         }
         try {
-            String raw = ModMenuNative.nativeAddItem(item.category.key, item.actorId, item.defaultAdd);
+            String raw = ModMenuNative.nativeAddItem(item.category.key, item.actorId, safeCount);
             JSONObject obj = new JSONObject(raw);
             return new ActionResult(
                     obj.optBoolean("ok", false),
@@ -355,6 +361,26 @@ public final class NativeModMenuBridge implements ModMenuBridge {
                     obj.optString("message", "Item add requested"));
         } catch (Throwable t) {
             return new ActionResult(false, true, "Item add hook unavailable");
+        }
+    }
+
+    @Override
+    public ActionResult grantPack(String packKey) {
+        if (packKey == null || packKey.isEmpty()) {
+            return new ActionResult(false, false, "Invalid pack selection");
+        }
+        if (!ModMenuNative.isLoaded()) {
+            return new ActionResult(false, true, "Runtime library not loaded");
+        }
+        try {
+            String raw = ModMenuNative.nativeGrantPack(packKey);
+            JSONObject obj = new JSONObject(raw == null ? "{}" : raw);
+            return new ActionResult(
+                    obj.optBoolean("ok", false),
+                    obj.optBoolean("stubbed", false),
+                    obj.optString("message", "Pack applied"));
+        } catch (Throwable t) {
+            return new ActionResult(false, true, "Pack hook unavailable");
         }
     }
 

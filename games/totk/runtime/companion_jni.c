@@ -297,6 +297,7 @@ __attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM *vm, void *reserve
                 {"nativeSnapshot", "()Ljava/lang/String;", (void *)mod_menu_native_snapshot},
                 {"nativeAddRupees", "(IZ)Ljava/lang/String;", (void *)mod_menu_native_add_rupees},
                 {"nativeAddItem", "(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;", (void *)mod_menu_native_add_item},
+                {"nativeGrantPack", "(Ljava/lang/String;)Ljava/lang/String;", (void *)mod_menu_native_grant_pack},
                 {"nativeSetLocks", "(ZZZZZZ)Ljava/lang/String;", (void *)mod_menu_native_set_locks},
                 {"nativeSetTweaks", "(IZZZ)Ljava/lang/String;", (void *)mod_menu_native_set_tweaks},
             };

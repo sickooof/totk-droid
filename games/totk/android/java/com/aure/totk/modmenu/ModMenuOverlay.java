@@ -96,6 +96,7 @@ public final class ModMenuOverlay {
     private TextView detailOwned;
     private ImageView detailIcon;
     private TextView detailAddBtn;
+    private LinearLayout quickAddRow;
 
     // Player tab state
     private int[] dmgMultValues = {1, 2, 4, 10, 30};
@@ -711,6 +712,45 @@ public final class ModMenuOverlay {
         detailCard.addView(detailAddBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        quickAddRow = new LinearLayout(activity);
+        quickAddRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams qrlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qrlp.topMargin = px(5);
+        int[] qAmts = {50, 100, 970};
+        String[] qLabels = {"+50", "+100", "\u00d7970"};
+        for (int qi = 0; qi < qAmts.length; qi++) {
+            final int amt = qAmts[qi];
+            TextView qb = new TextView(activity);
+            qb.setText(qLabels[qi]);
+            qb.setTextColor(COL_TEXT);
+            qb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            qb.setTypeface(Typeface.DEFAULT_BOLD);
+            qb.setGravity(Gravity.CENTER);
+            qb.setPadding(px(4), px(6), px(4), px(6));
+            qb.setBackground(roundRect(COL_CARD, COL_BORDER_DIM, 0.9f, 5, 5, 5, 5));
+            qb.setClickable(true);
+            qb.setOnClickListener(v -> {
+                final ModMenuBridge.ItemEntry item = selectedItem;
+                final ModMenuBridge.SnapshotState snap = lastSnapshot;
+                if (item == null) {
+                    showBanner("Select an item first", true);
+                    return;
+                }
+                int count = amt;
+                if (amt == 970 && ("Item_Ore_M".equals(item.actorId) || "Item_Ore_L".equals(item.actorId))) {
+                    count = 909990;
+                }
+                final int finalCount = count;
+                runBridgeAction(() -> bridge.addItemCount(item, finalCount, snap));
+            });
+            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (qi > 0) qlp.leftMargin = px(4);
+            quickAddRow.addView(qb, qlp);
+        }
+        detailCard.addView(quickAddRow, qrlp);
+
         split.addView(detailCard, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.38f));
         root.addView(split, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         return root;
@@ -829,6 +869,7 @@ public final class ModMenuOverlay {
             detailOwned.setText("");
             detailIcon.setImageDrawable(null);
             detailAddBtn.setText("Add");
+            if (quickAddRow != null) quickAddRow.setVisibility(View.GONE);
             return;
         }
         String label = bridge.resolveItemName(selectedItem);
@@ -845,6 +886,9 @@ public final class ModMenuOverlay {
         if (bmp != null) detailIcon.setImageBitmap(bmp);
         else detailIcon.setImageDrawable(new ItemFallbackDrawable(label, selectedItem.category));
         detailAddBtn.setText(selectedItem.defaultAdd > 1 ? "Add (+" + selectedItem.defaultAdd + ")" : "Add");
+        if (quickAddRow != null) {
+            quickAddRow.setVisibility(selectedItem.category.stackable ? View.VISIBLE : View.GONE);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1025,6 +1069,43 @@ public final class ModMenuOverlay {
                 });
         playerRows.add(r9); body.addView(r9);
 
+        // Progress-safe Easy Start Pack (bulk unlocks without touching shrine/sage/story progress)
+        body.addView(makeSectionTitle("Easy Start Pack (Progress-Safe)"));
+        TextView packNote = new TextView(activity);
+        packNote.setText("Only adds missing items or raises counts. Never touches Lights of Blessing, Sage's Wills, Sages, Purah Pad, Paraglider, shrines, hearts, or stamina. Save in-game after applying.");
+        packNote.setTextColor(COL_MUTED);
+        packNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f);
+        packNote.setPadding(px(4), 0, px(4), px(4));
+        body.addView(packNote);
+
+        View pArmor = makeActionRow(
+                "Unlock Armor Pack (76 pieces)",
+                "Adds missing armor pieces in default undyed color. Skips pieces you already own.",
+                "Apply",
+                () -> runBridgeAction(() -> bridge.grantPack("armor")));
+        playerRows.add(pArmor); body.addView(pArmor);
+
+        View pMats = makeActionRow(
+                "Fill Materials (251 items)",
+                "Sets materials to at least x970 (Zonaite & Large Zonaite to x909,990).",
+                "Fill",
+                () -> runBridgeAction(() -> bridge.grantPack("materials")));
+        playerRows.add(pMats); body.addView(pMats);
+
+        View pZonai = makeActionRow(
+                "Fill Zonai Devices (26 capsules)",
+                "Sets all 26 Zonai device capsules to at least x970.",
+                "Fill",
+                () -> runBridgeAction(() -> bridge.grantPack("zonai")));
+        playerRows.add(pZonai); body.addView(pZonai);
+
+        View pKeys = makeActionRow(
+                "Grant 3 Key Items Only",
+                "Korok Seeds x800, Crystallized Charges x909,990, Bubbul Gems x970. All other key items untouched.",
+                "Grant",
+                () -> runBridgeAction(() -> bridge.grantPack("keyitems")));
+        playerRows.add(pKeys); body.addView(pKeys);
+
         // Read-only Map & Teleport Locations Note
         LinearLayout noteBox = new LinearLayout(activity);
         noteBox.setOrientation(LinearLayout.VERTICAL);
@@ -1161,6 +1242,57 @@ public final class ModMenuOverlay {
                     ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.1f, 6, 6, 6, 6)
                     : roundRect(0x440D130F, COL_BORDER_DIM, 0.8f, 6, 6, 6, 6));
         }
+    }
+
+    private View makeActionRow(String title, String desc, String buttonLabel, Runnable onClick) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(roundRect(0x28101712, COL_BORDER_DIM, 0.6f, 6, 6, 6, 6));
+        row.setPadding(px(10), px(7), px(10), px(7));
+        row.setClickable(true);
+        row.setFocusable(false);
+
+        LinearLayout textCol = new LinearLayout(activity);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+
+        TextView tvTitle = new TextView(activity);
+        tvTitle.setText(title);
+        tvTitle.setTextColor(COL_TEXT);
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        textCol.addView(tvTitle);
+
+        TextView tvDesc = new TextView(activity);
+        tvDesc.setText(desc);
+        tvDesc.setTextColor(COL_MUTED);
+        tvDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f);
+        tvDesc.setPadding(0, px(1), 0, 0);
+        textCol.addView(tvDesc);
+
+        row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView pill = new TextView(activity);
+        pill.setText(buttonLabel);
+        pill.setTextColor(COL_TEXT);
+        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        pill.setTypeface(Typeface.DEFAULT_BOLD);
+        pill.setGravity(Gravity.CENTER);
+        pill.setPadding(px(12), px(6), px(12), px(6));
+        pill.setBackground(roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.0f, 5, 5, 5, 5));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.leftMargin = px(8);
+        row.addView(pill, plp);
+
+        row.setOnClickListener(v -> {
+            if (onClick != null) onClick.run();
+        });
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.bottomMargin = px(5);
+        row.setLayoutParams(rlp);
+        return row;
     }
 
     private interface ToggleListener {

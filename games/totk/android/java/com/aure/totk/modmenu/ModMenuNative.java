@@ -27,6 +27,8 @@ public final class ModMenuNative {
 
     public static native String nativeAddItem(String category, String actorId, int count);
 
+    public static native String nativeGrantPack(String packKey);
+
     public static native String nativeSetLocks(
             boolean health,
             boolean noGloom,

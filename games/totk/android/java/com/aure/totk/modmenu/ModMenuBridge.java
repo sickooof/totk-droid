@@ -155,6 +155,10 @@ public interface ModMenuBridge {
 
     ActionResult addItem(ItemEntry item, SnapshotState snapshot);
 
+    ActionResult addItemCount(ItemEntry item, int count, SnapshotState snapshot);
+
+    ActionResult grantPack(String packKey);
+
     ActionResult applyLocks(LocksState locks);
 
     ActionResult applyTweaks(TweaksState tweaks);

@@ -10,38 +10,39 @@ import android.content.SharedPreferences;
  * Fling momentum and overlapping fling carry are preserved.
  */
 final class TouchAim {
-    float sensX = 1.25f, sensY = 1.1f, curve = 1.05f, offset = 0.26f,
-            smoothMs = 6f, tau = 45f, cutMs = 180f, rampMs = 40f,
+    float sensX = 1.35f, sensY = 1.2f, curve = 1.05f, offset = 0.28f,
+            smoothMs = 10f, tau = 45f, cutMs = 180f, rampMs = 40f,
             minFling = 600f, backlogMs = 0f, headroom = 1f;
     boolean invertY;
 
-    private static final float V0 = 500f;
-    static final int TUNING_VER = 2;
+    private static final float V0 = 460f;
+    private static final float IDLE_HOLD_S = 0.028f; // hold velocity across gaps between digitizer events and Choreographer ticks
+    static final int TUNING_VER = 3;
 
     private boolean down, coasting;
-    private float accX, accY, vx, vy, v0x, v0y, coastT;
+    private float accX, accY, vx, vy, v0x, v0y, coastT, idleDownT;
     private float debt, dirX, dirY, carryX, carryY, carryT;
 
     void load(SharedPreferences sp) {
         if (sp.getInt("aimTuningVer", 1) < TUNING_VER) {
             sp.edit()
                     .putInt("aimTuningVer", TUNING_VER)
-                    .putFloat("sensX", 1.25f)
-                    .putFloat("sensY", 1.1f)
+                    .putFloat("sensX", 1.35f)
+                    .putFloat("sensY", 1.2f)
                     .putFloat("curve", 1.05f)
-                    .putFloat("offset", 0.26f)
-                    .putFloat("smooth", 6f)
+                    .putFloat("offset", 0.28f)
+                    .putFloat("smooth", 10f)
                     .putFloat("tau", 45f)
                     .putFloat("cut", 180f)
                     .putFloat("ramp", 40f)
                     .putFloat("minfling", 600f)
                     .apply();
         }
-        sensX = sp.getFloat("sensX", 1.25f);
-        sensY = sp.getFloat("sensY", 1.1f);
+        sensX = sp.getFloat("sensX", 1.35f);
+        sensY = sp.getFloat("sensY", 1.2f);
         curve = sp.getFloat("curve", 1.05f);
-        offset = sp.getFloat("offset", 0.26f);
-        smoothMs = sp.getFloat("smooth", 6f);
+        offset = sp.getFloat("offset", 0.28f);
+        smoothMs = sp.getFloat("smooth", 10f);
         tau = Math.max(1f, sp.getFloat("tau", 45f));
         cutMs = sp.getFloat("cut", 180f);
         rampMs = Math.max(1f, sp.getFloat("ramp", 40f));
@@ -69,6 +70,7 @@ final class TouchAim {
         }
 
         carryT = 0;
+        idleDownT = 0;
         down = true;
         coasting = false;
         vx = vy = 0;
@@ -82,6 +84,7 @@ final class TouchAim {
 
     void touchUp() {
         down = false;
+        idleDownT = 0;
 
         if (Math.hypot(vx, vy) >= minFling) {
             float cf = (float) Math.exp(-carryT * 1000f / tau);
@@ -98,6 +101,7 @@ final class TouchAim {
     void cancel() {
         down = false;
         coasting = false;
+        idleDownT = 0;
         vx = vy = 0;
         carryX = carryY = 0;
         debt = 0;
@@ -176,16 +180,28 @@ final class TouchAim {
         float ox = 0, oy = 0;
 
         if (down) {
+            boolean hasMove = (accX != 0f || accY != 0f);
             float ix = accX / dt;
             float iy = accY / dt;
             accX = accY = 0;
 
-            float a = smoothMs <= 0
-                    ? 1f
-                    : 1f - (float) Math.exp(-dt * 1000f / smoothMs);
-
-            vx += (ix - vx) * a;
-            vy += (iy - vy) * a;
+            if (hasMove) {
+                idleDownT = 0f;
+                float a = smoothMs <= 0
+                        ? 1f
+                        : 1f - (float) Math.exp(-dt * 1000f / smoothMs);
+                vx += (ix - vx) * a;
+                vy += (iy - vy) * a;
+            } else {
+                idleDownT += dt;
+                if (idleDownT > IDLE_HOLD_S) {
+                    float a = smoothMs <= 0
+                            ? 1f
+                            : 1f - (float) Math.exp(-dt * 1000f / smoothMs);
+                    vx += (0f - vx) * a;
+                    vy += (0f - vy) * a;
+                }
+            }
 
             carryT += dt;
             float cf = (float) Math.exp(-carryT * 1000f / tau);

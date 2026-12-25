@@ -654,23 +654,25 @@ final class TouchView extends View {
         if (wheel) {
             final long L = 1L << 6;
             final int fx = rx, fy = ry;
-            // Step 1: hold L to open radial ability wheel
+            aim.cancel();
+            sendAim(0f, 0f, 0f);
+            // Step 1: hold L long enough (~220 ms, ~6 frames at 28 FPS) so TotK opens the wheel instead of tapping L
             macroMask = L; macroRx = 0; macroRy = 0; publish();
-            // Step 2: deflect right stick to the target wedge while holding L
+            // Step 2: deflect right stick firmly to the target wedge while keeping L held
             macroHandler.postDelayed(() -> {
                 if (gen != macroGen) return;
                 macroMask = L; macroRx = fx; macroRy = fy; publish();
-            }, 115L);
-            // Step 3: release L so TotK activates the highlighted ability
+            }, 220L);
+            // Step 3: release L after holding the wedge (~180 ms) so TotK activates the chosen ability
             macroHandler.postDelayed(() -> {
                 if (gen != macroGen) return;
                 macroMask = 0; macroRx = fx; macroRy = fy; publish();
-            }, 240L);
-            // Step 4: center stick cleanly
+            }, 400L);
+            // Step 4: keep the wedge held briefly across the release frame, then center the stick cleanly
             macroHandler.postDelayed(() -> {
                 if (gen != macroGen) return;
                 macroMask = 0; macroRx = 0; macroRy = 0; publish();
-            }, 300L);
+            }, 490L);
         } else {
             // Shield Surf: hold ZL + jump (X), then press A mid-jump
             final long ZL = 1L << 8, X = 1L << 2, A = 1L << 0;
