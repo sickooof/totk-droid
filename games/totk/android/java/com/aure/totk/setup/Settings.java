@@ -280,9 +280,12 @@ final class Settings {
             }
             if (fortyFive) {
                 // 45 fps own-clock cap (22.2 ms period) without slot-snapping down to 30 fps on non-Elite SD 8 Gen chips.
-                for (String setting : new String[]{"TOTK_UNCAPPED=1", "TOTK_UNCAPPED_HZ=45", "TOTK_UNCAPPED_INTERVAL=1",
-                        "TOTK_REALTIME=1", "TOTK_FRAME_LAG=0", "TOTK_FPS_AUTO=0", "TOTK_PACE=0", "TOTK_PRESENT_SLOTS=0",
-                        "TOTK_ACQUIRE_SLACK=0", "TOTK_ACQUIRE_CLOCK=0", "TOTK_FRAME_RATE_HINT=1", "TOTK_FRAME_RATE_HINT_HZ=max"})
+                // Report hardware GPU time (otherwise TOTK_FPS60=1 defaults to inflated "latency" time and drops to 20 fps)
+                // and allow 1-frame CPU/GPU overlap so chunk draws stay at 600 instead of stalling at 75.
+                for (String setting : new String[]{"TOTK_GPU_TIME=hardware", "TOTK_UNCAPPED=1", "TOTK_UNCAPPED_HZ=45",
+                        "TOTK_UNCAPPED_INTERVAL=1", "TOTK_REALTIME=1", "TOTK_FRAME_LAG=1", "TOTK_FPS_AUTO=0", "TOTK_PACE=0",
+                        "TOTK_PRESENT_SLOTS=0", "TOTK_ACQUIRE_SLACK=0", "TOTK_ACQUIRE_CLOCK=0",
+                        "TOTK_FRAME_RATE_HINT=1", "TOTK_FRAME_RATE_HINT_HZ=max"})
                     line(out, setting);
             }
             if (unlimited) {

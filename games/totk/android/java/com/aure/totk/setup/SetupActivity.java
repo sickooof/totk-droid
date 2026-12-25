@@ -2235,7 +2235,7 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         statusChip = header("save", Strings.SAVES, noteOk ? Widgets.Chip.OK : Widgets.Chip.WARN, note.isEmpty() ? null : note);
         int slots = liveSlots == null ? 0 : liveSlots.size();
         boolean mirror = SaveMirror.enabled(this);
-        Widgets.Panel list = panel(80, 186, 1040, 720, false, 28, 24);
+        Widgets.Panel list = panel(80, 186, 1040, 720, true, 28, 24);
         Widgets.Row export = saveRow(list, "export", "export", Strings.SAVES_EXPORT, Strings.SAVES_EXPORT_HINT,
                 slots == 0 ? Strings.SAVES_NONE : Strings.slotCount(slots), Theme.TEXT2, v -> exportSaves());
         export.dimmed(slots == 0);
@@ -2245,6 +2245,10 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         sync.dimmed(!mirror);
         gameControl(importRow, "Importing saves", this::chooseImport);
         gameControl(sync, "Synchronizing saves", () -> syncMirror(true));
+        Widgets.Row patchRow = saveRow(list, "patch", "save", "Patch save (permanent)",
+                "Write armor, materials, Zonai, rupees & map to progress.sav", slots == 0 ? Strings.SAVES_NONE : "1.4.3", Theme.TEXT2, v -> showPatchSaveDialog());
+        patchRow.dimmed(slots == 0);
+        gameControl(patchRow, "Patching save", this::showPatchSaveDialog);
         saveRow(list, "backups", "clock", Strings.SAVES_BACKUPS, Strings.SAVES_BACKUPS_HINT, Strings.backupCount(backupList.size()), Theme.TEXT2, v -> go(Screen.BACKUPS));
         savesDetail();
         primary = slots == 0 ? importRow : export;
@@ -2256,6 +2260,14 @@ public final class SetupActivity extends Activity implements SetupService.Listen
         switch (id) {
             case "export": case "import":
                 showSlots(Strings.YOUR_SAVES, id.equals("import") ? Strings.SAVES_TEXT : slotsLine(liveSlots), liveSlots == null ? new ArrayList<>() : liveSlots);
+                break;
+            case "patch":
+                slotGrid.setVisibility(View.GONE);
+                detailFacts.removeAllViews();
+                detailTitle.setText("Patch save (permanent)");
+                detailText.setText("Writes directly into a TotK 1.4.3 slot's progress.sav while the game is closed so armor, materials, Zonai, key items, rupees, and map flags never reset when you save. Keeps hearts, stamina, sages, story, and cleared shrines intact. Saves an automatic progress.sav.bak backup first.");
+                fact("Safety", "Auto backup + atomic write");
+                fact("Target", "slot_00..slot_05 / progress.sav");
                 break;
             case "folder": case "sync": {
                 slotGrid.setVisibility(View.GONE);
@@ -2284,6 +2296,95 @@ public final class SetupActivity extends Activity implements SetupService.Listen
                 if (!backupList.isEmpty()) fact(Strings.NEWEST_FACT, Strings.date(backupList.get(0).created) + " · " + Strings.reason(backupList.get(0).reason));
             }
         }
+    }
+
+    private void showPatchSaveDialog() {
+        File root = SaveManager.existingRoot(getFilesDir());
+        List<ProgressSavePatcher.SlotInfo> slots = ProgressSavePatcher.listSlots(root);
+        if (slots.isEmpty()) {
+            saveNote("No TotK 1.4.3 progress.sav found", false);
+            return;
+        }
+        String[] labels = new String[slots.size()];
+        for (int i = 0; i < slots.size(); i++) {
+            ProgressSavePatcher.SlotInfo s = slots.get(i);
+            labels[i] = s.name + " · " + Strings.date(s.lastModified) + (s.backupFile.isFile() ? " (has backup)" : "");
+        }
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Choose save slot to patch")
+                .setItems(labels, (d, which) -> showPatchActionDialog(slots.get(which)))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showPatchActionDialog(ProgressSavePatcher.SlotInfo slot) {
+        boolean hasBak = slot.backupFile.isFile();
+        List<String> items = new ArrayList<>();
+        items.add("Apply ALL (Armor + Mats + Zonai + Keys + Rupees + Map)");
+        items.add("Unlock All Armor (76 pieces)");
+        items.add("Max Materials (251 items)");
+        items.add("Max Zonai Devices (26 items)");
+        items.add("Key Items (Korok Seeds, Energy, Bubbul Gems)");
+        items.add("Max Rupees (999,999)");
+        items.add("Unlock Map & Depths (152 Shrines, 120 Roots, 728 Flags)");
+        items.add("Reset Depths Lightroots (Fix blue pedestals)");
+        if (hasBak) items.add("Restore Backup (progress.sav.bak)");
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Patch " + slot.name + " (progress.sav)")
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    if (hasBak && which == items.size() - 1) {
+                        runSavePatch(slot, null, true);
+                        return;
+                    }
+                    ProgressSavePatcher.Options opts = new ProgressSavePatcher.Options();
+                    switch (which) {
+                        case 0:
+                            opts.armor = opts.materials = opts.zonai = opts.keyItems = opts.maxRupees = opts.map = true;
+                            break;
+                        case 1: opts.armor = true; break;
+                        case 2: opts.materials = true; break;
+                        case 3: opts.zonai = true; break;
+                        case 4: opts.keyItems = true; break;
+                        case 5: opts.maxRupees = true; break;
+                        case 6: opts.map = true; break;
+                        case 7: opts.resetLightroots = true; break;
+                        default: return;
+                    }
+                    runSavePatch(slot, opts, false);
+                })
+                .setNegativeButton("Back", (d, w) -> showPatchSaveDialog())
+                .show();
+    }
+
+    private void runSavePatch(ProgressSavePatcher.SlotInfo slot, ProgressSavePatcher.Options opts, boolean restore) {
+        if (saveBusy) return;
+        saveBusy = true;
+        saveNote(restore ? "Restoring " + slot.name + "…" : "Patching " + slot.name + "…", true);
+        new Thread(() -> {
+            String msg;
+            boolean ok;
+            try {
+                if (restore) {
+                    boolean done = ProgressSavePatcher.restoreBackup(slot.progressFile);
+                    msg = done ? "Restored " + slot.name + " from backup" : "No backup found for " + slot.name;
+                    ok = done;
+                } else {
+                    ProgressSavePatcher.Result res = ProgressSavePatcher.apply(slot.progressFile, opts);
+                    msg = slot.name + ": " + res.summary();
+                    ok = true;
+                }
+            } catch (Exception e) {
+                msg = "Patch failed: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                ok = false;
+            }
+            String finalMsg = msg;
+            boolean finalOk = ok;
+            runOnUiThread(() -> {
+                saveBusy = false;
+                loadSaves();
+                saveNote(finalMsg, finalOk);
+            });
+        }, "totk-save-patch").start();
     }
 
     /** A note that belongs to the save screens (they may have been left while the work ran). */

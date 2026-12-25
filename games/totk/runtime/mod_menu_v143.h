@@ -187,6 +187,21 @@ static int mm_pouch_part(uintptr_t main_base, uint32_t *part_out) {
     return 1;
 }
 
+static int mm_gd_table_valid(uint64_t g, uint32_t table_off, uint32_t *entry_n_out, uint32_t *cap_out) {
+    if (!g) return 0;
+    uint32_t entry_n = 0, cap = 0;
+    uint64_t entries = 0, index = 0;
+    if (!mm_rd(g + table_off + 0x08u, &entry_n, 4)) return 0;
+    if (!mm_rd(g + table_off + 0x10u, &entries, 8)) return 0;
+    if (!mm_rd(g + table_off + 0x18u, &index, 8)) return 0;
+    if (!mm_rd(g + table_off + 0x24u, &cap, 4)) return 0;
+    /* Match companion_snapshot.c (MAX_TABLE = 1 << 20): TotK 1.4.3 T_BOOL exceeds 65536 capacity. */
+    if (!entries || !index || !entry_n || entry_n > (1u << 20) || !cap || cap > (2u << 20)) return 0;
+    if (entry_n_out) *entry_n_out = entry_n;
+    if (cap_out) *cap_out = cap;
+    return 1;
+}
+
 static uint64_t mm_gd_lookup(uint64_t g, uint32_t table_off, uint32_t stride, uint32_t hash) {
     if (!g || !hash) return 0;
     uint32_t entry_n = 0, cap = 0;
@@ -195,7 +210,7 @@ static uint64_t mm_gd_lookup(uint64_t g, uint32_t table_off, uint32_t stride, ui
     if (!mm_rd(g + table_off + 0x10u, &entries, 8)) return 0;
     if (!mm_rd(g + table_off + 0x18u, &index, 8)) return 0;
     if (!mm_rd(g + table_off + 0x24u, &cap, 4)) return 0;
-    if (!entries || !index || !entry_n || entry_n > 65536u || !cap || cap > 65536u) return 0;
+    if (!entries || !index || !entry_n || entry_n > (1u << 20) || !cap || cap > (2u << 20)) return 0;
     uint32_t slot = hash % cap;
     for (uint32_t step = 0; step < cap; step++) {
         uint32_t pair[2] = {0, 0};
@@ -213,6 +228,20 @@ static uint64_t mm_gd_lookup(uint64_t g, uint32_t table_off, uint32_t stride, ui
 static uint64_t mm_gd_int_addr(uint64_t g, const char *flag_name) {
     uint64_t e = mm_gd_lookup(g, MM_GD_T_INT, MM_GD_T_INT_STRIDE, companion_hash(flag_name));
     return e ? e + MM_GD_T_INT_VAL : 0;
+}
+
+static int mm_set_is_get_flag(uint64_t g, const char *actor) {
+    if (!g || !actor || !*actor) return 0;
+    char flag[96];
+    int n = snprintf(flag, sizeof flag, "IsGet.%s", actor);
+    if (n <= 6 || n >= (int)sizeof flag) return 0;
+    uint64_t e = mm_gd_lookup(g, MM_GD_T_BOOL, MM_GD_T_BOOL_STRIDE, companion_hash(flag));
+    if (!e) return 0;
+    uint8_t cur = 0;
+    if (!mm_rd(e + MM_GD_T_BOOL_VAL, &cur, 1)) return 0;
+    if (cur & 1u) return 1;
+    uint8_t val = (uint8_t)(cur | 1u);
+    return mm_wr(e + MM_GD_T_BOOL_VAL, &val, 1);
 }
 
 static int mm_gd_intarr(uint64_t g, const char *flag_name, uint64_t *data_out, uint32_t *count_out) {
@@ -386,12 +415,22 @@ static int mm_exec_add_item(uintptr_t main_base, const char *cat_key, const char
                     snprintf(msg, msg_sz, "Could not update stock");
                     return 0;
                 }
+                uint32_t alt_base = (1u - part) * spec->slots;
+                for (uint32_t j = 0; j < spec->slots; j++) {
+                    char alt_cur[64];
+                    if (mm_read_strarr_slot(names_data, alt_base + j, alt_cur, NULL, NULL) && !strcmp(alt_cur, actor)) {
+                        mm_wr(stock_data + (uint64_t)(alt_base + j) * 4u, &next, 4);
+                        break;
+                    }
+                }
+                mm_set_is_get_flag(g, actor);
                 snprintf(msg, msg_sz, "Added %s (x%d)", actor, (int)next);
                 return 1;
             }
         }
     }
 
+    uint32_t alt_base = (1u - part) * spec->slots;
     for (uint32_t i = 0; i < slot_limit; i++) {
         char cur[64];
         uint64_t buf = 0;
@@ -406,6 +445,12 @@ static int mm_exec_add_item(uintptr_t main_base, const char *cat_key, const char
                 snprintf(msg, msg_sz, "Could not write pouch slot");
                 return 0;
             }
+            uint64_t alt_buf = 0;
+            int32_t alt_cap = 0;
+            char alt_cur[64];
+            int has_alt = mm_read_strarr_slot(names_data, alt_base + i, alt_cur, &alt_buf, &alt_cap) &&
+                          (alt_cur[0] == '\0' || !strcmp(alt_cur, "None")) && (size_t)alt_cap > actor_len;
+            if (has_alt) mm_wr(alt_buf, zbuf, actor_len + 1);
             if (spec->stackable) {
                 int32_t max_stack = (!strcmp(actor, "Item_Ore_M") || !strcmp(actor, "Item_Ore_L") ||
                                      !strcmp(actor, "Energy_Material_01")) ? 999999 : 999;
@@ -417,6 +462,7 @@ static int mm_exec_add_item(uintptr_t main_base, const char *cat_key, const char
                     int32_t qty = add_count > 0 ? add_count : 1;
                     if (qty > max_stack) qty = max_stack;
                     mm_wr(stock_data + (uint64_t)(base + i) * 4u, &qty, 4);
+                    if (has_alt) mm_wr(stock_data + (uint64_t)(alt_base + i) * 4u, &qty, 4);
                 }
             } else {
                 char life_flag[96], eff_t_flag[96], eff_v_flag[96], comb_n_flag[96], comb_l_flag[96];
@@ -434,24 +480,30 @@ static int mm_exec_add_item(uintptr_t main_base, const char *cat_key, const char
                 snprintf(life_flag, sizeof life_flag, "Pouch.%s.Content.Life", spec->pouch_cat);
                 if (mm_gd_intarr(g, life_flag, &arr_d, &arr_c) && arr_c >= 2u * spec->slots) {
                     mm_wr(arr_d + (uint64_t)(base + i) * 4u, &life, 4);
+                    if (has_alt) mm_wr(arr_d + (uint64_t)(alt_base + i) * 4u, &life, 4);
                 }
                 snprintf(eff_t_flag, sizeof eff_t_flag, "Pouch.%s.Content.Effect.Type", spec->pouch_cat);
                 if (mm_gd_intarr(g, eff_t_flag, &arr_d, &arr_c) && arr_c >= 2u * spec->slots) {
                     uint32_t none_hash = companion_hash("None");
                     mm_wr(arr_d + (uint64_t)(base + i) * 4u, &none_hash, 4);
+                    if (has_alt) mm_wr(arr_d + (uint64_t)(alt_base + i) * 4u, &none_hash, 4);
                 }
                 snprintf(eff_v_flag, sizeof eff_v_flag, "Pouch.%s.Content.Effect.Value", spec->pouch_cat);
                 if (mm_gd_intarr(g, eff_v_flag, &arr_d, &arr_c) && arr_c >= 2u * spec->slots) {
                     int32_t zero = 0;
                     mm_wr(arr_d + (uint64_t)(base + i) * 4u, &zero, 4);
+                    if (has_alt) mm_wr(arr_d + (uint64_t)(alt_base + i) * 4u, &zero, 4);
                 }
                 snprintf(comb_n_flag, sizeof comb_n_flag, "Pouch.%s.Content.Combined.Name", spec->pouch_cat);
                 if (mm_gd_strarr(g, comb_n_flag, &arr_d, &arr_c) && arr_c >= 2u * spec->slots) {
                     char empty[64], cb_cur[64];
                     uint64_t cb_buf = 0;
                     int32_t cb_cap = 0;
+                    memset(empty, 0, sizeof empty);
                     if (mm_read_strarr_slot(arr_d, base + i, cb_cur, &cb_buf, &cb_cap) && cb_cap > 0) {
-                        memset(empty, 0, sizeof empty);
+                        mm_wr(cb_buf, empty, 1);
+                    }
+                    if (has_alt && mm_read_strarr_slot(arr_d, alt_base + i, cb_cur, &cb_buf, &cb_cap) && cb_cap > 0) {
                         mm_wr(cb_buf, empty, 1);
                     }
                 }
@@ -459,8 +511,10 @@ static int mm_exec_add_item(uintptr_t main_base, const char *cat_key, const char
                 if (mm_gd_intarr(g, comb_l_flag, &arr_d, &arr_c) && arr_c >= 2u * spec->slots) {
                     int32_t zero = 0;
                     mm_wr(arr_d + (uint64_t)(base + i) * 4u, &zero, 4);
+                    if (has_alt) mm_wr(arr_d + (uint64_t)(alt_base + i) * 4u, &zero, 4);
                 }
             }
+            mm_set_is_get_flag(g, actor);
             snprintf(msg, msg_sz, "Added to pouch (slot %u)", (unsigned)(i + 1u));
             return 1;
         }
@@ -529,6 +583,7 @@ static int mm_pack_unlock_armor(uint64_t g, uint32_t part, char *msg, size_t msg
             }
         }
         snprintf(existing[slot], sizeof existing[slot], "%s", actor);
+        mm_set_is_get_flag(g, actor);
         added++;
     }
     if (full) {
@@ -557,14 +612,17 @@ static int mm_pack_set_stack_cat(
     const uint32_t base = part * slots;
     const uint32_t alt_base = (1u - part) * slots;
     char existing[255][64];
+    char alt_existing[255][64];
     int free_slots[255];
     uint32_t free_n = 0;
     memset(existing, 0, sizeof existing);
+    memset(alt_existing, 0, sizeof alt_existing);
     for (uint32_t i = 0; i < slots; i++) {
         if (mm_read_strarr_slot(names_data, base + i, existing[i], NULL, NULL) &&
             (existing[i][0] == '\0' || !strcmp(existing[i], "None"))) {
             free_slots[free_n++] = (int)i;
         }
+        mm_read_strarr_slot(names_data, alt_base + i, alt_existing[i], NULL, NULL);
     }
 
     uint32_t updated = 0, added = 0, skipped_full = 0, fi = 0;
@@ -586,13 +644,15 @@ static int mm_pack_set_stack_cat(
             if (mm_rd(saddr, &cur_stock, 4) && cur_stock < target) {
                 if (mm_wr(saddr, &target, 4)) updated++;
             }
-            char alt_cur[64];
-            if (mm_read_strarr_slot(names_data, alt_base + (uint32_t)found_idx, alt_cur, NULL, NULL) &&
-                !strcmp(alt_cur, actor)) {
-                int32_t alt_stock = 0;
-                uint64_t aaddr = stock_data + (uint64_t)(alt_base + (uint32_t)found_idx) * 4u;
-                if (mm_rd(aaddr, &alt_stock, 4) && alt_stock < target) mm_wr(aaddr, &target, 4);
+            for (uint32_t j = 0; j < slots; j++) {
+                if (!strcmp(alt_existing[j], actor)) {
+                    int32_t alt_stock = 0;
+                    uint64_t aaddr = stock_data + (uint64_t)(alt_base + j) * 4u;
+                    if (mm_rd(aaddr, &alt_stock, 4) && alt_stock < target) mm_wr(aaddr, &target, 4);
+                    break;
+                }
             }
+            mm_set_is_get_flag(g, actor);
             continue;
         }
         if (fi >= free_n) { skipped_full++; continue; }
@@ -614,8 +674,10 @@ static int mm_pack_set_stack_cat(
             (alt_cur[0] == '\0' || !strcmp(alt_cur, "None")) && (size_t)alt_cap > alen) {
             mm_wr(alt_buf, zbuf, alen + 1);
             mm_wr(stock_data + (uint64_t)(alt_base + slot) * 4u, &target, 4);
+            snprintf(alt_existing[slot], sizeof alt_existing[slot], "%s", actor);
         }
         snprintf(existing[slot], sizeof existing[slot], "%s", actor);
+        mm_set_is_get_flag(g, actor);
         added++;
     }
     if (skipped_full) {
@@ -629,7 +691,16 @@ static int mm_pack_set_stack_cat(
 }
 
 static int mm_pack_unlock_map(uint64_t g, char *msg, size_t msg_sz) {
-    uint32_t shrines_opened = 0, roots_opened = 0, bools_set = 0;
+    uint32_t enum_n = 0, enum_cap = 0, bool_n = 0, bool_cap = 0;
+    if (!mm_gd_table_valid(g, MM_GD_T_ENUM, &enum_n, &enum_cap) ||
+        !mm_gd_table_valid(g, MM_GD_T_BOOL, &bool_n, &bool_cap)) {
+        fprintf(stderr, "[modmenu] unlock_map refused: enum=%u/%u bool=%u/%u\n",
+                (unsigned)enum_n, (unsigned)enum_cap, (unsigned)bool_n, (unsigned)bool_cap);
+        snprintf(msg, msg_sz, "Map table unavailable (enum %u, bool %u)", (unsigned)enum_n, (unsigned)bool_n);
+        return 0;
+    }
+
+    uint32_t shrines_opened = 0, roots_opened = 0, bools_set = 0, bools_found = 0;
 
     for (unsigned i = 0; i < MM_MAP_SHRINE_ENUMS_COUNT; i++) {
         uint64_t e = mm_gd_lookup(g, MM_GD_T_ENUM, MM_GD_T_ENUM_STRIDE, MM_MAP_SHRINE_ENUMS[i]);
@@ -659,14 +730,18 @@ static int mm_pack_unlock_map(uint64_t g, char *msg, size_t msg_sz) {
         if (!e) continue;
         uint8_t cur = 0;
         if (!mm_rd(e + MM_GD_T_BOOL_VAL, &cur, 1)) continue;
+        bools_found++;
         if (!(cur & 1u)) {
             uint8_t val = (uint8_t)(cur | 1u);
             if (mm_wr(e + MM_GD_T_BOOL_VAL, &val, 1)) bools_set++;
         }
     }
 
-    snprintf(msg, msg_sz, "Map unlocked: +%u shrines, +%u lightroots, +%u flags. Save & reload!",
-             (unsigned)shrines_opened, (unsigned)roots_opened, (unsigned)bools_set);
+    fprintf(stderr, "[modmenu] unlock_map: enum=%u/%u bool=%u/%u shrines=+%u roots=+%u bools=+%u/%u\n",
+            (unsigned)enum_n, (unsigned)enum_cap, (unsigned)bool_n, (unsigned)bool_cap,
+            (unsigned)shrines_opened, (unsigned)roots_opened, (unsigned)bools_set, (unsigned)bools_found);
+    snprintf(msg, msg_sz, "Map: +%u shrines, +%u roots, +%u/%u flags. Save & reload!",
+             (unsigned)shrines_opened, (unsigned)roots_opened, (unsigned)bools_set, (unsigned)bools_found);
     return 1;
 }
 

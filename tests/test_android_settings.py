@@ -36,8 +36,8 @@ THOR_SOCS = ('QCS8550', 'QCM8550', 'SM8550', 'qcs8550', 'SM8550-AB')
 FORTY = ['TOTK_FPS60=1', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=40', 'TOTK_UNCAPPED_INTERVAL=1',
          'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=0', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=auto',
          'TOTK_ACQUIRE_SLACK=0', 'TOTK_ACQUIRE_CLOCK=0', 'TOTK_FRAME_RATE_HINT=1', 'TOTK_FRAME_RATE_HINT_HZ=120']
-FORTY_FIVE = ['TOTK_FPS60=1', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=45', 'TOTK_UNCAPPED_INTERVAL=1',
-              'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=0', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=0',
+FORTY_FIVE = ['TOTK_FPS60=1', 'TOTK_GPU_TIME=hardware', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=45', 'TOTK_UNCAPPED_INTERVAL=1',
+              'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=1', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=0',
               'TOTK_ACQUIRE_SLACK=0', 'TOTK_ACQUIRE_CLOCK=0', 'TOTK_FRAME_RATE_HINT=1', 'TOTK_FRAME_RATE_HINT_HZ=max']
 UNLIMITED = ['TOTK_FPS60=1', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=120', 'TOTK_UNCAPPED_INTERVAL=1',
              'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=0', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=0',
@@ -310,7 +310,7 @@ class SettingsTests(unittest.TestCase):
                         before = legacy.replace('TOTK_GPU_TIME=hardware\n', 'TOTK_GPU_TIME=hardware\n' + '\n'.join(GPU_FEED) + '\n')
                     else:
                         before = legacy.replace('TOTK_FPS60=0\n', 'TOTK_FPS60=0\n' + '\n'.join(GPU_FEED) + '\n')
-                    expected = before.replace('TOTK_GPU_TIME=hardware\n', 'TOTK_GPU_TIME=hardware\n' + switch)
+                    expected = before.replace('TOTK_GPU_TIME=hardware\n', 'TOTK_GPU_TIME=hardware\n' + switch) if preset == '60fps' else before
                     actual = self.run_probe(f'envsocpreset {preset} {soc} en-GB')[0].replace('|', '\n')
                     self.assertEqual(actual.encode(), expected.encode())
                     if preset != '60fps':
@@ -319,8 +319,9 @@ class SettingsTests(unittest.TestCase):
             for line in switch.splitlines():
                 self.assertIn(line, self.env(soc=soc, frame_rate='60', gpu_feed='off', shadows='low'))
                 self.assertNotIn(line, self.env(soc=soc, frame_rate='30'))
-                self.assertNotIn(line, self.env(soc=soc, frame_rate='45'))
                 self.assertNotIn(line, self.env(soc=soc, frame_rate='60', frame_gen='on'))
+            self.assertNotIn('TOTK_FPS60_HYSTERESIS=1', self.env(soc=soc, frame_rate='45'))
+            self.assertIn('TOTK_FRAME_LAG=1', self.env(soc=soc, frame_rate='45'))
             generated = self.run_probe(f'envsocpreset 60fps {soc} en-GB frame_gen=on')[0]
             self.assertNotIn('TOTK_FPS60_HYSTERESIS', generated)
             # Existing stores, including pre-gpu_feed preferences, gain the policy without adding a preference key.
@@ -365,7 +366,7 @@ class SettingsTests(unittest.TestCase):
             first = self.run_probe(f'envfirst {soc} en-GB')[0].replace('|', '\n')
             preset = '60fps' if elite else 'balanced' if mid else 'light'
             self.assertEqual(first, self.run_probe(f'envsocpreset {preset} {soc} en-GB')[0].replace('|', '\n'))
-            self.assertEqual('TOTK_FRAME_LAG=1\n' in first, elite)
+            self.assertEqual('TOTK_FRAME_LAG=1\n' in first, elite or mid)
 
     def test_thirty_policy_latency_labels_and_round_trip_transitions(self):
         sd8_mid = THOR_SOCS + ('SM8650',)

@@ -1166,7 +1166,7 @@ public final class ModMenuOverlay {
 
         View pMap = makeActionRow(
                 "Unlock Map, Depths & Boss Arenas",
-                "Opens 152 Shrines (preserves cleared), 120 Depths Lightroots (lights up the Depths), 15 Towers, 32 Chasms, 21 Underground regions, Coliseums & boss arena labels. No Koroks or boss defeats.",
+                "Opens 152 Shrines (preserves cleared), 120 Depths Lightroots, 15 Towers, 32 Chasms, 21 Underground regions, Coliseums & boss arena labels (vanilla map has no monster icons). No Koroks or boss defeats.",
                 "Unlock",
                 () -> bridge.grantPack("map"));
         playerRows.add(pMap); body.addView(pMap);
@@ -1182,7 +1182,7 @@ public final class ModMenuOverlay {
         noteHead.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         noteHead.setTypeface(Typeface.DEFAULT_BOLD);
         TextView noteBody = new TextView(activity);
-        noteBody.setText("After tapping Unlock above, save in-game and reload that save so every Tower, Lightroot, Shrine, and Depths area refreshes on the map. World bosses remain undefeated so you can fight them.");
+        noteBody.setText("After tapping Unlock, save in-game and reload that save so every Tower, Lightroot, Shrine, and Depths area refreshes. World bosses stay undefeated; vanilla TotK shows arena/Coliseum names only (no enemy icons). For 100% permanent Armor/Materials/Zonai/Keys/Rupees/Map that never reset on save, use Saves → Patch save (permanent) in the main menu while closed.");
         noteBody.setTextColor(COL_MUTED);
         noteBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         noteBody.setPadding(0, px(2), 0, 0);
