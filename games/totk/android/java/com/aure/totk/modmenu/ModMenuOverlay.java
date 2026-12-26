@@ -1118,7 +1118,7 @@ public final class ModMenuOverlay {
 
         View r10 = makeToggleRow(
                 "No Fog (Default On)",
-                "Removes heavy atmospheric fog haze for clearer visuals and lighter fill-rate.",
+                "Removes surface/distance haze (0x67FCC4); Depths cavern mist is separate.",
                 tweaks.noFog,
                 bridge.isHookVerified("no_fog"),
                 checked -> {
@@ -1130,7 +1130,7 @@ public final class ModMenuOverlay {
         // Progress-safe Easy Start Pack (bulk unlocks without touching shrine/sage/story progress)
         body.addView(makeSectionTitle("Easy Start Pack (Progress-Safe)"));
         TextView packNote = new TextView(activity);
-        packNote.setText("Only adds missing items or raises counts. Never touches Lights of Blessing, Sage's Wills, Sages, Purah Pad, Paraglider, shrines, hearts, or stamina. Save in-game after applying.");
+        packNote.setText("Only adds missing items or raises counts. Never touches Lights of Blessing, Sage's Wills, Sages, Purah Pad, Paraglider, shrines, hearts, or stamina. Auto-patches progress.sav on next launch.");
         packNote.setTextColor(COL_MUTED);
         packNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f);
         packNote.setPadding(px(4), 0, px(4), px(4));
@@ -1157,6 +1157,13 @@ public final class ModMenuOverlay {
                 () -> bridge.grantPack("zonai"));
         playerRows.add(pZonai); body.addView(pZonai);
 
+        View pVehicle = makeActionRow(
+                "Speed Vehicle Parts Kit (11 parts)",
+                "Grants Fan, Steering Stick, Rocket, Small/Big Wheels, Wing, Sled, Batteries, Spring & Stabilizer (x970). No verified 1.4.3 vehicle speed offset exists.",
+                "Fill",
+                () -> bridge.grantPack("vehicle_kit"));
+        playerRows.add(pVehicle); body.addView(pVehicle);
+
         View pKeys = makeActionRow(
                 "Grant 3 Key Items Only",
                 "Korok Seeds x800, Crystallized Charges x909,990, Bubbul Gems x970. All other key items untouched.",
@@ -1177,12 +1184,12 @@ public final class ModMenuOverlay {
         noteBox.setBackground(roundRect(0x40101712, COL_BORDER_DIM, 0.8f, 6, 6, 6, 6));
         noteBox.setPadding(px(12), px(8), px(12), px(8));
         TextView noteHead = new TextView(activity);
-        noteHead.setText("Map & Depths Note");
+        noteHead.setText("Map & Auto-Save-Patch Note");
         noteHead.setTextColor(COL_GOLD);
         noteHead.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         noteHead.setTypeface(Typeface.DEFAULT_BOLD);
         TextView noteBody = new TextView(activity);
-        noteBody.setText("After tapping Unlock, save in-game and reload that save so every Tower, Lightroot, Shrine, and Depths area refreshes. World bosses stay undefeated; vanilla TotK shows arena/Coliseum names only (no enemy icons). For 100% permanent Armor/Materials/Zonai/Keys/Rupees/Map that never reset on save, use Saves → Patch save (permanent) in the main menu while closed.");
+        noteBody.setText("Applied packs, rupees, and map unlocks are queued and automatically patched into your newest progress.sav on the next game launch (automatic backup saved under patch-backups/). Save in-game before closing so your latest slot is patched. Vanilla TotK maps show arena/Coliseum names only (no enemy icons).");
         noteBody.setTextColor(COL_MUTED);
         noteBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         noteBody.setPadding(0, px(2), 0, 0);

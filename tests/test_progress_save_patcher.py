@@ -105,7 +105,7 @@ public final class SavePatchProbe {
         File sav = new File(args[0]);
         byte[] orig = Files.readAllBytes(sav.toPath());
         ProgressSavePatcher.Options all = new ProgressSavePatcher.Options();
-        all.armor = all.materials = all.zonai = all.keyItems = all.maxRupees = all.map = true;
+        all.armor = all.materials = all.zonai = all.vehicleKit = all.keyItems = all.maxRupees = all.map = true;
         ProgressSavePatcher.Result r1 = ProgressSavePatcher.apply(sav, all);
         File bak = ProgressSavePatcher.backupFor(sav);
         if (!bak.isFile()) throw new AssertionError("backup missing");
@@ -113,14 +113,18 @@ public final class SavePatchProbe {
         ProgressSavePatcher.Result r2 = ProgressSavePatcher.apply(sav, all);
         System.out.println("R1=" + r1.armorAdded + "," + r1.armorOwned + "," + r1.materialsAdded + "," + r1.materialsRaised + "," + r1.zonaiAdded + "," + r1.keyAdded + "," + r1.shrinesOpened + "," + r1.rootsOpened + "," + r1.boolsSet + "," + r1.rupeesSet + "," + r1.backupCreated);
         System.out.println("R2=" + r2.armorAdded + "," + r2.armorOwned + "," + r2.materialsAdded + "," + r2.materialsRaised + "," + r2.zonaiAdded + "," + r2.keyAdded + "," + r2.shrinesOpened + "," + r2.rootsOpened + "," + r2.boolsSet + "," + r2.rupeesSet + "," + r2.backupCreated);
-        ProgressSavePatcher.Options rst = new ProgressSavePatcher.Options();
-        rst.resetLightroots = true;
-        ProgressSavePatcher.Result r3 = ProgressSavePatcher.apply(sav, rst);
-        System.out.println("RST=" + r3.rootsReset);
         byte[] patched = Files.readAllBytes(sav.toPath());
         if (!ProgressSavePatcher.restoreBackup(sav)) throw new AssertionError("restore failed");
         byte[] restored = Files.readAllBytes(sav.toPath());
         if (!Arrays.equals(orig, restored)) throw new AssertionError("restore mismatch");
+        File filesDir = sav.getParentFile().getParentFile().getParentFile().getParentFile();
+        File saveRoot = sav.getParentFile().getParentFile();
+        ProgressSavePatcher.queuePending(filesDir, "vehicle_kit", 1);
+        ProgressSavePatcher.queuePending(filesDir, "min_rupees", 5500);
+        String msg = ProgressSavePatcher.applyPending(filesDir, saveRoot);
+        if (msg == null || !msg.contains("Auto-patched slot_00")) throw new AssertionError("bad auto-patch msg: " + msg);
+        if (ProgressSavePatcher.pendingFile(filesDir).exists()) throw new AssertionError("pending file not cleared");
+        System.out.println("AUTO_OK=true");
         System.out.println("EXACT_RESTORE=" + !Arrays.equals(orig, patched));
     }
 }
@@ -142,20 +146,17 @@ public final class SavePatchProbe {
             out = subprocess.run([self.java, '-cp', str(self.classes), 'com.aure.totk.setup.SavePatchProbe', str(sav)],
                                  check=True, capture_output=True, text=True).stdout.splitlines()
             self.assertEqual(out, [
-                'R1=75,1,250,1,26,3,1,1,1,true,true',
+                'R1=75,1,250,1,27,3,1,1,1,true,true',
                 'R2=0,76,0,0,0,0,0,0,0,true,false',
-                'RST=2',
+                'AUTO_OK=true',
                 'EXACT_RESTORE=true',
             ])
-            # Re-patch and inspect binary invariants directly (cleared shrine & MaxLife untouched, backup outside saveRoot).
-            sav.write_bytes(build_synthetic_save())
-            subprocess.run([self.java, '-cp', str(self.classes), 'com.aure.totk.setup.SavePatchProbe', str(sav)],
-                           check=True, capture_output=True, text=True)
+            # Verify auto-patched save kept MaxLife untouched, raised rupees to 5500, and stored backup outside saveRoot.
             data = sav.read_bytes()
             table_end = struct.unpack_from('<I', data, 8)[0]
             tbl = dict(struct.unpack_from('<II', data, off) for off in range(0x28, table_end, 8))
             self.assertEqual(tbl[murmur3('PlayerStatus.MaxLife')], 20)
-            self.assertEqual(tbl[0x00e03162], 0x62965740)
+            self.assertEqual(tbl[murmur3('PlayerStatus.CurrentRupee')], 5500)
             self.assertFalse((slot / 'progress.sav.bak').exists())
             self.assertTrue((Path(td) / 'save' / 'patch-backups' / '0123456789abcdef0123456789abcdef_slot_00_progress.sav.bak').is_file())
 

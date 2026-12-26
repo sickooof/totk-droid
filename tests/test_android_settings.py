@@ -21,7 +21,7 @@ ALLOWED = {'TOTK_FPS60', 'TOTK_GPU_TIME', 'TOTK_FRAMEGEN', 'TOTK_REALTIME', 'TOT
            'TOTK_COLOR_PRESET', 'TOTK_SHADER_PRESET', 'TOTK_OPERATION_MODE',
            'TOTK_NATIVE_UI', 'TOTK_ASPECT', 'TOTK_PRESENT_STRETCH', 'TOTK_OVERLAY', 'TOTK_OVERLAY_POS', 'TOTK_COMPANION', 'TOTK_FACE_BUTTONS',
            'TOTK_AUDIO_PREFILL_MS', 'TOTK_LOCALE', 'TOTK_LANG', 'TOTK_DATA_DIR', 'TOTK_RUMBLE', 'TOTK_RUMBLE_GAIN', 'TOTK_GYRO',
-           'TOTK_AUTOLOAD', 'TOTK_VK_SPLIT_PASS_DRAWS', 'TOTK_ADPF_GPU', 'TOTK_LOW_MEMORY', 'TOTK_FPS60_HYSTERESIS',
+           'TOTK_AUTOLOAD', 'TOTK_VK_SPLIT_PASS_DRAWS', 'TOTK_VK_CHUNK_DRAWS', 'TOTK_ADPF_GPU', 'TOTK_LOW_MEMORY', 'TOTK_FPS60_HYSTERESIS',
            'TOTK_UNCAPPED', 'TOTK_UNCAPPED_HZ', 'TOTK_UNCAPPED_INTERVAL', 'TOTK_UNCAPPED_DISPLAY_LOCK',
            'TOTK_FRAME_RATE_HINT', 'TOTK_FRAME_RATE_HINT_HZ'}
 FRONTEND = TOTK / 'runtime/frontend_android.c'
@@ -37,7 +37,7 @@ FORTY = ['TOTK_FPS60=1', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=40', 'TOTK_UNCAPPE
          'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=0', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=auto',
          'TOTK_ACQUIRE_SLACK=0', 'TOTK_ACQUIRE_CLOCK=0', 'TOTK_FRAME_RATE_HINT=1', 'TOTK_FRAME_RATE_HINT_HZ=120']
 FORTY_FIVE = ['TOTK_FPS60=1', 'TOTK_GPU_TIME=hardware', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=45', 'TOTK_UNCAPPED_INTERVAL=1',
-              'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=1', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=0',
+              'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=0', 'TOTK_VK_CHUNK_DRAWS=600', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=0',
               'TOTK_ACQUIRE_SLACK=0', 'TOTK_ACQUIRE_CLOCK=0', 'TOTK_FRAME_RATE_HINT=1', 'TOTK_FRAME_RATE_HINT_HZ=max']
 UNLIMITED = ['TOTK_FPS60=1', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=120', 'TOTK_UNCAPPED_INTERVAL=1',
              'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=0', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=0',
@@ -321,7 +321,8 @@ class SettingsTests(unittest.TestCase):
                 self.assertNotIn(line, self.env(soc=soc, frame_rate='30'))
                 self.assertNotIn(line, self.env(soc=soc, frame_rate='60', frame_gen='on'))
             self.assertNotIn('TOTK_FPS60_HYSTERESIS=1', self.env(soc=soc, frame_rate='45'))
-            self.assertIn('TOTK_FRAME_LAG=1', self.env(soc=soc, frame_rate='45'))
+            self.assertIn('TOTK_FRAME_LAG=0', self.env(soc=soc, frame_rate='45'))
+            self.assertIn('TOTK_VK_CHUNK_DRAWS=600', self.env(soc=soc, frame_rate='45'))
             generated = self.run_probe(f'envsocpreset 60fps {soc} en-GB frame_gen=on')[0]
             self.assertNotIn('TOTK_FPS60_HYSTERESIS', generated)
             # Existing stores, including pre-gpu_feed preferences, gain the policy without adding a preference key.
@@ -366,7 +367,7 @@ class SettingsTests(unittest.TestCase):
             first = self.run_probe(f'envfirst {soc} en-GB')[0].replace('|', '\n')
             preset = '60fps' if elite else 'balanced' if mid else 'light'
             self.assertEqual(first, self.run_probe(f'envsocpreset {preset} {soc} en-GB')[0].replace('|', '\n'))
-            self.assertEqual('TOTK_FRAME_LAG=1\n' in first, elite or mid)
+            self.assertEqual('TOTK_FRAME_LAG=1\n' in first, elite)
 
     def test_thirty_policy_latency_labels_and_round_trip_transitions(self):
         sd8_mid = THOR_SOCS + ('SM8650',)

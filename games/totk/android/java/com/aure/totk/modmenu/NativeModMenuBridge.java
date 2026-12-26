@@ -32,7 +32,7 @@ public final class NativeModMenuBridge implements ModMenuBridge {
     private final TweaksState tweaks = new TweaksState();
     private AssetStore assetStore;
     private String mapNote =
-            "All Map & Teleport Locations should be applied via a pre-unlocked save file (slot_00 / slot_01) instead of a live patch.";
+            "Applied packs, rupees, and map unlocks auto-patch your newest progress.sav permanently on next launch (with automatic backup).";
 
     public NativeModMenuBridge(Context context, Runnable onIconLoaded) {
         this.context = context.getApplicationContext();
@@ -323,6 +323,43 @@ public final class NativeModMenuBridge implements ModMenuBridge {
         return assetStore.icon(actorId);
     }
 
+    private void queuePendingSavePatch(String key, int value) {
+        if (key == null || key.isEmpty() || value <= 0) return;
+        java.io.File dir = context.getFilesDir();
+        java.io.File target = new java.io.File(dir, "pending_save_patch.txt");
+        java.io.File temp = new java.io.File(dir, "pending_save_patch.txt.tmp");
+        try {
+            Map<String, Integer> map = new LinkedHashMap<>();
+            if (target.isFile()) {
+                String text = new String(java.nio.file.Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8);
+                for (String line : text.split("\\r?\\n")) {
+                    int eq = line.indexOf('=');
+                    if (eq <= 0) continue;
+                    try {
+                        String k = line.substring(0, eq).trim();
+                        int v = Integer.parseInt(line.substring(eq + 1).trim());
+                        if (v > 0) map.put(k, v);
+                    } catch (NumberFormatException ignored) { }
+                }
+            }
+            int prev = map.getOrDefault(key, 0);
+            map.put(key, Math.max(prev, value));
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<String, Integer> e : map.entrySet()) {
+                sb.append(e.getKey()).append('=').append(e.getValue()).append('\n');
+            }
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(temp)) {
+                out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
+            java.nio.file.Files.move(temp.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (Throwable ignored) {
+            temp.delete();
+        }
+    }
+
     @Override
     public ActionResult addRupees(int delta, boolean setMax) {
         if (!ModMenuNative.isLoaded()) {
@@ -331,9 +368,16 @@ public final class NativeModMenuBridge implements ModMenuBridge {
         try {
             String raw = ModMenuNative.nativeAddRupees(setMax ? MAX_RUPEES : delta, setMax);
             JSONObject obj = new JSONObject(raw);
+            boolean ok = obj.optBoolean("ok", false);
+            boolean stubbed = obj.optBoolean("stubbed", false);
+            if (ok && !stubbed) {
+                int outRupees = obj.optInt("rupees", 0);
+                if (setMax) queuePendingSavePatch("max_rupees", 1);
+                else if (outRupees > 0) queuePendingSavePatch("min_rupees", outRupees);
+            }
             return new ActionResult(
-                    obj.optBoolean("ok", false),
-                    obj.optBoolean("stubbed", false),
+                    ok,
+                    stubbed,
                     obj.optString("message", "Tap an amount to add it"));
         } catch (Throwable t) {
             return new ActionResult(false, true, "Rupees hook unavailable");
@@ -385,9 +429,14 @@ public final class NativeModMenuBridge implements ModMenuBridge {
         try {
             String raw = ModMenuNative.nativeGrantPack(packKey);
             JSONObject obj = new JSONObject(raw == null ? "{}" : raw);
+            boolean ok = obj.optBoolean("ok", false);
+            boolean stubbed = obj.optBoolean("stubbed", false);
+            if (ok && !stubbed) {
+                queuePendingSavePatch(packKey, 1);
+            }
             return new ActionResult(
-                    obj.optBoolean("ok", false),
-                    obj.optBoolean("stubbed", false),
+                    ok,
+                    stubbed,
                     obj.optString("message", "Pack applied"));
         } catch (Throwable t) {
             return new ActionResult(false, true, "Pack hook unavailable");

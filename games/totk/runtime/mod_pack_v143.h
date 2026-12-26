@@ -323,3 +323,19 @@ static const ModPackItem MM_PACK_KEY_ITEMS[] = {
     {"CaveMasterMedal", 970},
 };
 enum { MM_PACK_KEY_ITEMS_COUNT = 3 };
+
+/* Verified Zonai capsule actors for building fast hoverbikes/vehicles (from items_catalog.json). */
+static const ModPackItem MM_PACK_VEHICLE_KIT[] = {
+    {"SpObj_WindGenerator_Capsule_A_01", 970},
+    {"SpObj_ControlStick_Capsule_A_01", 970},
+    {"SpObj_Rocket_Capsule_A_01", 970},
+    {"SpObj_FastWheel_Capsule_A_01", 970},
+    {"SpObj_FastWheel_Capsule_B_01", 970},
+    {"SpObj_LiftGeneratorWing_Capsule_A_01", 970},
+    {"SpObj_SlipBoard_Capsule_A_01", 970},
+    {"SpObj_EnergyBank_Capsule_A_01", 970},
+    {"SpObj_EnergyBank_Capsule_A_02", 970},
+    {"SpObj_SpringPiston_Capsule_A_01", 970},
+    {"SpObj_TiltingDoll_Capsule_A_01", 970},
+};
+enum { MM_PACK_VEHICLE_KIT_COUNT = 11 };

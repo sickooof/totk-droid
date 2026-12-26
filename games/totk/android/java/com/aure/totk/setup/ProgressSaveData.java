@@ -189,6 +189,15 @@ final class ProgressSaveData {
         new Item("CaveMasterMedal", 970),
     };
 
+    static final Item[] VEHICLE_KIT = {
+        new Item("SpObj_WindGenerator_Capsule_A_01", 970), new Item("SpObj_ControlStick_Capsule_A_01", 970),
+        new Item("SpObj_Rocket_Capsule_A_01", 970), new Item("SpObj_FastWheel_Capsule_A_01", 970),
+        new Item("SpObj_FastWheel_Capsule_B_01", 970), new Item("SpObj_LiftGeneratorWing_Capsule_A_01", 970),
+        new Item("SpObj_SlipBoard_Capsule_A_01", 970), new Item("SpObj_EnergyBank_Capsule_A_01", 970),
+        new Item("SpObj_EnergyBank_Capsule_A_02", 970), new Item("SpObj_SpringPiston_Capsule_A_01", 970),
+        new Item("SpObj_TiltingDoll_Capsule_A_01", 970),
+    };
+
     static final int[] MAP_SHRINE_ENUMS = {
         0x00c44710, 0x00e03162, 0x01779d8d, 0x0243b01f, 0x03b85cae, 0x0400707c, 0x05641932, 0x0897a195,
         0x0a71a913, 0x0b0a7e4e, 0x0bbf88b9, 0x0ce573ff, 0x0cee37a9, 0x0ee473d5, 0x0f9410ba, 0x10d6706c,

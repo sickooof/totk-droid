@@ -778,6 +778,10 @@ static int mm_exec_grant_pack(uintptr_t main_base, const char *pack_key, char *m
     if (!strcmp(pack_key, "map")) {
         return mm_pack_unlock_map(g, msg, msg_sz);
     }
+    if (!strcmp(pack_key, "vehicle_kit")) {
+        return mm_pack_set_stack_cat(g, part, "SpecialParts", "Vehicle Kit",
+                                     MM_PACK_VEHICLE_KIT, MM_PACK_VEHICLE_KIT_COUNT, 30u, msg, msg_sz);
+    }
     snprintf(msg, msg_sz, "Unknown pack: %s", pack_key);
     return 0;
 }
@@ -963,6 +967,22 @@ static void mod_menu_tick(uintptr_t main_base, uint64_t frame) {
     int gloom = g_mod.lock_no_gloom;
     int dur = g_mod.lock_unbreakable_weapons;
     int fast_glide = g_mod.tweak_fast_glide;
+    uint32_t *mc_now = atomic_load_explicit(&g_mc_flags, memory_order_acquire);
+    static _Atomic(uint32_t *) g_mc_synced = NULL;
+    if (mc_now && atomic_load_explicit(&g_mc_synced, memory_order_relaxed) != mc_now) {
+        mc_set_flag(MC_FLAG_HEALTH, (uint32_t)g_mod.lock_health);
+        mc_set_flag(MC_FLAG_NO_GLOOM, (uint32_t)g_mod.lock_no_gloom);
+        mc_set_flag(MC_FLAG_STAMINA, (uint32_t)g_mod.lock_stamina);
+        mc_set_flag(MC_FLAG_BATTERY, (uint32_t)g_mod.lock_battery);
+        mc_set_flag(MC_FLAG_UNBREAKABLE, (uint32_t)g_mod.lock_unbreakable_weapons);
+        mc_set_flag(MC_FLAG_ZONAI_DUR, (uint32_t)g_mod.lock_zonai_durability);
+        int dm = g_mod.damage_mult;
+        mc_set_flag(MC_FLAG_DMG_MULT, dm == 1 ? 0u : (uint32_t)dm);
+        mc_set_flag(MC_FLAG_SPEED2X, (uint32_t)g_mod.tweak_move_speed);
+        mc_set_flag(MC_FLAG_HIGH_JUMP, (uint32_t)g_mod.tweak_high_jump);
+        mc_set_flag(MC_FLAG_NO_FOG, (uint32_t)g_mod.tweak_no_fog);
+        atomic_store_explicit(&g_mc_synced, mc_now, memory_order_release);
+    }
     mm_update_pending_flag_locked();
     pthread_mutex_unlock(&g_mod_mu);
 

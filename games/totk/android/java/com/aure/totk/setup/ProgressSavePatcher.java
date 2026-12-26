@@ -26,15 +26,21 @@ final class ProgressSavePatcher {
     static final int MAX_RUPEES = 999999;
     static final int STR_ELEM_LEN = 64;
     static final String BACKUP_NAME = "progress.sav.bak";
+    static final String PENDING_FILE = "pending_save_patch.txt";
 
     static final class Options {
         boolean armor;
         boolean materials;
         boolean zonai;
+        boolean vehicleKit;
         boolean keyItems;
         boolean maxRupees;
+        int minRupees;
         boolean map;
-        boolean resetLightroots;
+
+        boolean any() {
+            return armor || materials || zonai || vehicleKit || keyItems || maxRupees || minRupees > 0 || map;
+        }
     }
 
     static final class SlotInfo {
@@ -57,13 +63,13 @@ final class ProgressSavePatcher {
         final int zonaiAdded, zonaiRaised;
         final int keyAdded, keyRaised;
         final boolean rupeesSet;
-        final int shrinesOpened, rootsOpened, boolsSet, rootsReset;
+        final int shrinesOpened, rootsOpened, boolsSet;
         final int partition;
         final boolean backupCreated;
 
         Result(int armorAdded, int armorOwned, int materialsAdded, int materialsRaised,
                int zonaiAdded, int zonaiRaised, int keyAdded, int keyRaised, boolean rupeesSet,
-               int shrinesOpened, int rootsOpened, int boolsSet, int rootsReset,
+               int shrinesOpened, int rootsOpened, int boolsSet,
                int partition, boolean backupCreated) {
             this.armorAdded = armorAdded; this.armorOwned = armorOwned;
             this.materialsAdded = materialsAdded; this.materialsRaised = materialsRaised;
@@ -71,7 +77,7 @@ final class ProgressSavePatcher {
             this.keyAdded = keyAdded; this.keyRaised = keyRaised;
             this.rupeesSet = rupeesSet;
             this.shrinesOpened = shrinesOpened; this.rootsOpened = rootsOpened;
-            this.boolsSet = boolsSet; this.rootsReset = rootsReset;
+            this.boolsSet = boolsSet;
             this.partition = partition; this.backupCreated = backupCreated;
         }
 
@@ -81,11 +87,10 @@ final class ProgressSavePatcher {
             if (materialsAdded > 0 || materialsRaised > 0) parts.add("Mats +" + materialsAdded + "/" + materialsRaised);
             if (zonaiAdded > 0 || zonaiRaised > 0) parts.add("Zonai +" + zonaiAdded + "/" + zonaiRaised);
             if (keyAdded > 0 || keyRaised > 0) parts.add("Keys +" + keyAdded + "/" + keyRaised);
-            if (rupeesSet) parts.add("Rupees 999,999");
+            if (rupeesSet) parts.add("Rupees updated");
             if (shrinesOpened > 0 || rootsOpened > 0 || boolsSet > 0) {
                 parts.add("Map +" + shrinesOpened + "S/+" + rootsOpened + "L/+" + boolsSet + "F");
             }
-            if (rootsReset > 0) parts.add("Lightroots reset: " + rootsReset);
             if (parts.isEmpty()) parts.add("Already up to date");
             return String.join(" · ", parts) + (backupCreated ? " (backup saved)" : "");
         }
@@ -258,7 +263,7 @@ final class ProgressSavePatcher {
         int zonaiAdded = 0, zonaiRaised = 0;
         int keyAdded = 0, keyRaised = 0;
         boolean rupeesSet = false;
-        int shrinesOpened = 0, rootsOpened = 0, boolsSet = 0, rootsReset = 0;
+        int shrinesOpened = 0, rootsOpened = 0, boolsSet = 0;
         int activePart = 0;
 
         if (opts.armor) {
@@ -308,15 +313,22 @@ final class ProgressSavePatcher {
             int[] r = patchStack(buf, tbl, "SpecialParts", ProgressSaveData.ZONAI, 30);
             zonaiAdded = r[0]; zonaiRaised = r[1]; activePart = r[2];
         }
+        if (opts.vehicleKit) {
+            int[] r = patchStack(buf, tbl, "SpecialParts", ProgressSaveData.VEHICLE_KIT, 30);
+            zonaiAdded += r[0]; zonaiRaised += r[1]; activePart = r[2];
+        }
         if (opts.keyItems) {
             int[] r = patchStack(buf, tbl, "KeyItem", ProgressSaveData.KEY_ITEMS, 100);
             keyAdded = r[0]; keyRaised = r[1]; activePart = r[2];
         }
-        if (opts.maxRupees) {
+        if (opts.maxRupees || opts.minRupees > 0) {
             Integer valOff = tbl.get(murmur3("PlayerStatus.CurrentRupee"));
             if (valOff != null) {
-                writeI32(buf, valOff, MAX_RUPEES);
-                rupeesSet = true;
+                int target = opts.maxRupees ? MAX_RUPEES : Math.min(MAX_RUPEES, opts.minRupees);
+                if (opts.maxRupees || readI32(buf, valOff) < target) {
+                    writeI32(buf, valOff, target);
+                    rupeesSet = true;
+                }
             }
         }
         if (opts.map) {
@@ -342,20 +354,9 @@ final class ProgressSavePatcher {
                 if (setBool(buf, tbl, hash)) boolsSet++;
             }
         }
-        if (opts.resetLightroots) {
-            for (int hash : ProgressSaveData.MAP_LIGHTROOT_ENUMS) {
-                Integer valOff = tbl.get(hash);
-                if (valOff == null) continue;
-                int cur = readI32(buf, valOff);
-                if (cur != ProgressSaveData.ENUM_CLOSE) {
-                    writeI32(buf, valOff, ProgressSaveData.ENUM_CLOSE);
-                    rootsReset++;
-                }
-            }
-        }
 
         return new Result(armorAdded, armorOwned, matAdded, matRaised, zonaiAdded, zonaiRaised,
-                keyAdded, keyRaised, rupeesSet, shrinesOpened, rootsOpened, boolsSet, rootsReset,
+                keyAdded, keyRaised, rupeesSet, shrinesOpened, rootsOpened, boolsSet,
                 activePart, false);
     }
 
@@ -418,8 +419,79 @@ final class ProgressSavePatcher {
         writeAtomic(progressFile, orig);
         return new Result(r.armorAdded, r.armorOwned, r.materialsAdded, r.materialsRaised,
                 r.zonaiAdded, r.zonaiRaised, r.keyAdded, r.keyRaised, r.rupeesSet,
-                r.shrinesOpened, r.rootsOpened, r.boolsSet, r.rootsReset,
+                r.shrinesOpened, r.rootsOpened, r.boolsSet,
                 r.partition, backupCreated);
+    }
+
+    static File pendingFile(File filesDir) {
+        return filesDir == null ? null : new File(filesDir, PENDING_FILE);
+    }
+
+    static Options readPending(File filesDir) throws IOException {
+        File f = pendingFile(filesDir);
+        if (f == null || !f.isFile()) return null;
+        String text = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        Options opts = new Options();
+        for (String line : text.split("\\r?\\n")) {
+            int eq = line.indexOf('=');
+            if (eq <= 0) continue;
+            String k = line.substring(0, eq).trim();
+            String v = line.substring(eq + 1).trim();
+            int iv;
+            try { iv = Integer.parseInt(v); } catch (NumberFormatException ignored) { continue; }
+            if (iv <= 0) continue;
+            switch (k) {
+                case "armor": opts.armor = true; break;
+                case "materials": opts.materials = true; break;
+                case "zonai": opts.zonai = true; break;
+                case "vehicle_kit": opts.vehicleKit = true; break;
+                case "keyitems": opts.keyItems = true; break;
+                case "max_rupees": opts.maxRupees = true; break;
+                case "min_rupees": opts.minRupees = Math.max(opts.minRupees, Math.min(MAX_RUPEES, iv)); break;
+                case "map": opts.map = true; break;
+                default: break;
+            }
+        }
+        return opts.any() ? opts : null;
+    }
+
+    static void queuePending(File filesDir, String key, int value) throws IOException {
+        File f = pendingFile(filesDir);
+        if (f == null || key == null || key.isEmpty() || value <= 0) return;
+        Map<String, Integer> map = new HashMap<>();
+        if (f.isFile()) {
+            String text = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+            for (String line : text.split("\\r?\\n")) {
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                try {
+                    String k = line.substring(0, eq).trim();
+                    int v = Integer.parseInt(line.substring(eq + 1).trim());
+                    if (v > 0) map.put(k, v);
+                } catch (NumberFormatException ignored) { }
+            }
+        }
+        int prev = map.getOrDefault(key, 0);
+        map.put(key, Math.max(prev, value));
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, Integer> e : map.entrySet()) {
+            sb.append(e.getKey()).append('=').append(e.getValue()).append('\n');
+        }
+        writeAtomic(f, sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Automatically applies any queued mod-menu save patches to the newest 1.4.3 progress.sav slot
+     *  while the game is closed, then clears the queue so future in-game spending is never undone. */
+    static String applyPending(File filesDir, File saveRoot) throws IOException {
+        Options opts = readPending(filesDir);
+        if (opts == null) return null;
+        List<SlotInfo> slots = listSlots(saveRoot);
+        if (slots.isEmpty()) return null;
+        SlotInfo newest = slots.get(0);
+        Result r = apply(newest.progressFile, opts);
+        File f = pendingFile(filesDir);
+        if (f != null && f.exists()) f.delete();
+        return "Auto-patched " + newest.name + ": " + r.summary();
     }
 
     static boolean restoreBackup(File progressFile) throws IOException {
