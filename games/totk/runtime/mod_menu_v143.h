@@ -50,11 +50,20 @@ enum {
     MM_GD_T_ENUM = 0x248u,
     MM_GD_T_ENUM_STRIDE = 0x38u,
     MM_GD_T_ENUM_VAL = 0x1cu,
+    MM_GD_T_ENUMARR = 0x2a8u,
+    MM_GD_T_ENUMARR_STRIDE = 0x50u,
+    MM_GD_T_ENUMARR_CNT = 0x20u,
+    MM_GD_T_ENUMARR_DATA = 0x28u,
+    MM_GD_T_VEC2ARR = 0x368u,
+    MM_GD_T_VEC2ARR_STRIDE = 0x48u,
+    MM_GD_T_VEC2ARR_CNT = 0x28u,
+    MM_GD_T_VEC2ARR_DATA = 0x30u,
     MM_GD_T_STRARR = 0x668u,
     MM_GD_T_STRARR_STRIDE = 0x90u,
     MM_GD_T_STRARR_CNT = 0x70u,
     MM_GD_T_STRARR_DATA = 0x78u,
     MM_STRREC_STRIDE = 0x50u,
+    MM_STAMP_MAX = 300u,
     MM_MAX_RUPEES = 999999
 };
 
@@ -76,7 +85,7 @@ static struct {
 
 typedef struct {
     int active;
-    int kind; /* 1 = rupees, 2 = item */
+    int kind; /* 1 = rupees, 2 = item, 3 = pack, 4 = map stamps */
     int delta;
     int set_max;
     char category[24];
@@ -87,6 +96,19 @@ typedef struct {
     int out_rupees;
     char message[160];
 } ModMenuReq;
+
+/* Dedicated static buffer for kind=4 (MapData.IconData.StampData live updates), guarded by g_mod_mu. */
+static struct {
+    int mode; /* 0 = add, 1 = clear matching, 2 = clear all, 3 = query count */
+    int count;
+    float xz[MM_STAMP_MAX * 2];
+    uint32_t layer[MM_STAMP_MAX];
+    uint32_t icon[MM_STAMP_MAX];
+    int out_added;
+    int out_skipped;
+    int out_used;
+    int out_total;
+} g_stamp_req;
 
 static pthread_mutex_t g_mod_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_mod_cv = PTHREAD_COND_INITIALIZER;
@@ -778,6 +800,13 @@ static int mm_exec_grant_pack(uintptr_t main_base, const char *pack_key, char *m
     if (!strcmp(pack_key, "map")) {
         return mm_pack_unlock_map(g, msg, msg_sz);
     }
+    if (!strcmp(pack_key, "autobuild")) {
+        int ok = mm_set_is_get_flag(g, "Obj_AutoBuilder");
+        snprintf(msg, msg_sz, "%s", ok
+                ? "Autobuild unlocked! Save & reload to refresh the ability wheel."
+                : "Could not find IsGet.Obj_AutoBuilder flag");
+        return ok;
+    }
     if (!strcmp(pack_key, "vehicle_kit")) {
         return mm_pack_set_stack_cat(g, part, "SpecialParts", "Vehicle Kit",
                                      MM_PACK_VEHICLE_KIT, MM_PACK_VEHICLE_KIT_COUNT, 30u, msg, msg_sz);
@@ -900,6 +929,186 @@ static struct {
     unsigned part;
 } g_mod_world;
 
+static int mm_gd_arr_ex(uint64_t g, uint32_t table_off, uint32_t stride, uint32_t cnt_off, uint32_t data_off,
+                        const char *flag_name, uint64_t *data_out, uint32_t *count_out) {
+    uint64_t e = mm_gd_lookup(g, table_off, stride, companion_hash(flag_name));
+    if (!e) return 0;
+    uint32_t cnt = 0;
+    uint64_t data = 0;
+    if (!mm_rd(e + cnt_off, &cnt, 4) || !mm_rd(e + data_off, &data, 8)) return 0;
+    if (!data || !cnt || cnt > 4096u) return 0;
+    *data_out = data;
+    *count_out = cnt;
+    return 1;
+}
+
+static uint32_t mm_stamp_layer_hash(int idx) {
+    if (idx == 1) return companion_hash("Sky");
+    if (idx == 2) return companion_hash("Underground"); /* stamps spell it Underground */
+    return companion_hash("Ground");
+}
+
+static uint32_t mm_stamp_icon_hash(int idx) {
+    static const char *const NAMES[] = {
+        "Invalid", "Sword", "Pot", "Human", "Rhombus", "Heart", "Star", "TreasureBox", "Skull", "Leaf", "Ore"
+    };
+    if (idx < 0 || idx > 10) return companion_hash("Skull");
+    return companion_hash(NAMES[idx]);
+}
+
+/* Reads/updates TotK 1.4.3 MapData.IconData.StampData.{Pos,Type,Layer} (300 slots max).
+   Runs on the game's frame-end thread after mm_guard_v143(main_base). */
+static int mm_exec_map_stamps(uintptr_t main_base, int mode, int req_count,
+                              const float *xz, const uint32_t *layers, const uint32_t *icons,
+                              int *out_added, int *out_skipped, int *out_used, int *out_total,
+                              char *msg, size_t msg_sz) {
+    *out_added = 0; *out_skipped = 0; *out_used = 0; *out_total = 0;
+    if (!mm_guard_v143(main_base)) {
+        snprintf(msg, msg_sz, "1.4.3 GameData guard check failed");
+        return 0;
+    }
+    uint64_t g = mm_gd_mgr(main_base);
+    if (!g) {
+        snprintf(msg, msg_sz, "Load a save in-game first");
+        return 0;
+    }
+    uint64_t pos_d = 0, type_d = 0, layer_d = 0;
+    uint32_t pos_c = 0, type_c = 0, layer_c = 0;
+    if (!mm_gd_arr_ex(g, MM_GD_T_VEC2ARR, MM_GD_T_VEC2ARR_STRIDE, MM_GD_T_VEC2ARR_CNT, MM_GD_T_VEC2ARR_DATA,
+                      "MapData.IconData.StampData.Pos", &pos_d, &pos_c) ||
+        !mm_gd_arr_ex(g, MM_GD_T_ENUMARR, MM_GD_T_ENUMARR_STRIDE, MM_GD_T_ENUMARR_CNT, MM_GD_T_ENUMARR_DATA,
+                      "MapData.IconData.StampData.Type", &type_d, &type_c) ||
+        !mm_gd_arr_ex(g, MM_GD_T_ENUMARR, MM_GD_T_ENUMARR_STRIDE, MM_GD_T_ENUMARR_CNT, MM_GD_T_ENUMARR_DATA,
+                      "MapData.IconData.StampData.Layer", &layer_d, &layer_c)) {
+        snprintf(msg, msg_sz, "Map stamp table unavailable on this build");
+        return 0;
+    }
+    uint32_t n = pos_c;
+    if (type_c < n) n = type_c;
+    if (layer_c < n) n = layer_c;
+    if (n > MM_STAMP_MAX) n = MM_STAMP_MAX;
+    if (!n) {
+        snprintf(msg, msg_sz, "Map stamp table empty");
+        return 0;
+    }
+
+    float cur_pos[MM_STAMP_MAX * 2];
+    uint32_t cur_type[MM_STAMP_MAX];
+    uint32_t cur_layer[MM_STAMP_MAX];
+    if (!mm_rd(pos_d, cur_pos, 8ull * n) ||
+        !mm_rd(type_d, cur_type, 4ull * n) ||
+        !mm_rd(layer_d, cur_layer, 4ull * n)) {
+        snprintf(msg, msg_sz, "Could not read map stamp arrays");
+        return 0;
+    }
+
+    uint32_t inv_h = companion_hash("Invalid");
+    uint32_t ground_h = companion_hash("Ground");
+    int used = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (cur_type[i] != inv_h && cur_type[i] != 0u) used++;
+    }
+
+    if (mode == 3) {
+        *out_used = used;
+        *out_total = (int)n;
+        snprintf(msg, msg_sz, "Stamps: %d / %d used", used, (int)n);
+        return 1;
+    }
+
+    if (mode == 2) {
+        int cleared = 0;
+        float zero2[2] = {0.0f, 0.0f};
+        for (uint32_t i = 0; i < n; i++) {
+            if (cur_type[i] != inv_h && cur_type[i] != 0u) {
+                mm_wr(pos_d + 8ull * i, zero2, 8);
+                mm_wr(type_d + 4ull * i, &inv_h, 4);
+                mm_wr(layer_d + 4ull * i, &ground_h, 4);
+                cleared++;
+            }
+        }
+        *out_added = cleared;
+        *out_used = 0;
+        *out_total = (int)n;
+        snprintf(msg, msg_sz, "Cleared all %d map stamps (0/%d used)", cleared, (int)n);
+        return 1;
+    }
+
+    if (mode == 1) {
+        int cleared = 0;
+        float zero2[2] = {0.0f, 0.0f};
+        for (int r = 0; r < req_count; r++) {
+            float tx = xz[2 * r], tz = xz[2 * r + 1];
+            uint32_t lh = layers[r];
+            for (uint32_t i = 0; i < n; i++) {
+                if (cur_type[i] == inv_h || cur_type[i] == 0u) continue;
+                if (cur_layer[i] != lh) continue;
+                float dx = cur_pos[2 * i] - tx, dz = cur_pos[2 * i + 1] - tz;
+                if (dx * dx + dz * dz <= 625.0f) {
+                    cur_pos[2 * i] = 0.0f; cur_pos[2 * i + 1] = 0.0f;
+                    cur_type[i] = inv_h; cur_layer[i] = ground_h;
+                    mm_wr(pos_d + 8ull * i, zero2, 8);
+                    mm_wr(type_d + 4ull * i, &inv_h, 4);
+                    mm_wr(layer_d + 4ull * i, &ground_h, 4);
+                    cleared++; used--;
+                }
+            }
+        }
+        if (used < 0) used = 0;
+        *out_added = cleared;
+        *out_used = used;
+        *out_total = (int)n;
+        snprintf(msg, msg_sz, "Removed %d mod stamps (%d/%d used)", cleared, used, (int)n);
+        return 1;
+    }
+
+    /* mode == 0: add stamps into free Invalid slots, deduplicating within 25m on same layer. */
+    int added = 0, skipped = 0, full_hit = 0;
+    for (int r = 0; r < req_count; r++) {
+        float tx = xz[2 * r], tz = xz[2 * r + 1];
+        uint32_t lh = layers[r];
+        uint32_t ih = icons[r];
+        if (!ih || ih == inv_h) continue;
+        int dup = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            if (cur_type[i] == inv_h || cur_type[i] == 0u) continue;
+            if (cur_layer[i] != lh) continue;
+            float dx = cur_pos[2 * i] - tx, dz = cur_pos[2 * i + 1] - tz;
+            if (dx * dx + dz * dz <= 625.0f) { dup = 1; break; }
+        }
+        if (dup) { skipped++; continue; }
+        int free_slot = -1;
+        for (uint32_t i = 0; i < n; i++) {
+            if (cur_type[i] == inv_h || cur_type[i] == 0u) { free_slot = (int)i; break; }
+        }
+        if (free_slot < 0) { full_hit = 1; skipped++; continue; }
+        float p2[2] = {tx, tz};
+        if (mm_wr(pos_d + 8ull * (uint32_t)free_slot, p2, 8) &&
+            mm_wr(layer_d + 4ull * (uint32_t)free_slot, &lh, 4) &&
+            mm_wr(type_d + 4ull * (uint32_t)free_slot, &ih, 4)) {
+            cur_pos[2 * free_slot] = tx;
+            cur_pos[2 * free_slot + 1] = tz;
+            cur_layer[free_slot] = lh;
+            cur_type[free_slot] = ih;
+            added++; used++;
+        } else {
+            skipped++;
+        }
+    }
+    *out_added = added;
+    *out_skipped = skipped;
+    *out_used = used;
+    *out_total = (int)n;
+    if (full_hit) {
+        snprintf(msg, msg_sz, "Map full (%d/%d): added %d, %d skipped. Clear Mod to free slots.", used, (int)n, added, skipped);
+    } else if (added == 0 && skipped > 0) {
+        snprintf(msg, msg_sz, "Already marked (%d skipped, %d/%d used)", skipped, used, (int)n);
+    } else {
+        snprintf(msg, msg_sz, "Marked +%d on Purah Pad map (%d/%d used)", added, used, (int)n);
+    }
+    return 1;
+}
+
 static int mm_world_settled(uintptr_t main_base, uint64_t frame, int *pause_menu_out) {
     CompanionView v;
     memset(&v, 0, sizeof v);
@@ -939,9 +1148,19 @@ static void mod_menu_tick(uintptr_t main_base, uint64_t frame) {
     pthread_mutex_lock(&g_mod_mu);
     if (g_mod_req.active && !g_mod_req.done) {
         ModMenuReq req = g_mod_req;
+        int sm = g_stamp_req.mode, sc = g_stamp_req.count;
+        static float s_xz[MM_STAMP_MAX * 2];
+        static uint32_t s_layer[MM_STAMP_MAX], s_icon[MM_STAMP_MAX];
+        if (req.kind == 4 && sc > 0) {
+            if (sc > (int)MM_STAMP_MAX) sc = (int)MM_STAMP_MAX;
+            memcpy(s_xz, g_stamp_req.xz, sizeof(float) * 2u * (size_t)sc);
+            memcpy(s_layer, g_stamp_req.layer, sizeof(uint32_t) * (size_t)sc);
+            memcpy(s_icon, g_stamp_req.icon, sizeof(uint32_t) * (size_t)sc);
+        }
         pthread_mutex_unlock(&g_mod_mu);
 
         int ok = 0, rupees = 0;
+        int s_add = 0, s_skip = 0, s_used = 0, s_tot = 0;
         char msg[160] = {0};
         if (req.kind == 1) {
             ok = mm_exec_rupees(main_base, req.delta, req.set_max, &rupees, msg, sizeof msg);
@@ -949,6 +1168,9 @@ static void mod_menu_tick(uintptr_t main_base, uint64_t frame) {
             ok = mm_exec_add_item(main_base, req.category, req.actor, req.count, msg, sizeof msg);
         } else if (req.kind == 3) {
             ok = mm_exec_grant_pack(main_base, req.category, msg, sizeof msg);
+        } else if (req.kind == 4) {
+            ok = mm_exec_map_stamps(main_base, sm, sc, s_xz, s_layer, s_icon,
+                                    &s_add, &s_skip, &s_used, &s_tot, msg, sizeof msg);
         }
 
         pthread_mutex_lock(&g_mod_mu);
@@ -957,6 +1179,12 @@ static void mod_menu_tick(uintptr_t main_base, uint64_t frame) {
             g_mod_req.active = 0;
             g_mod_req.ok = ok;
             g_mod_req.out_rupees = rupees;
+            if (req.kind == 4) {
+                g_stamp_req.out_added = s_add;
+                g_stamp_req.out_skipped = s_skip;
+                g_stamp_req.out_used = s_used;
+                g_stamp_req.out_total = s_tot;
+            }
             snprintf(g_mod_req.message, sizeof g_mod_req.message, "%s", msg);
             pthread_cond_broadcast(&g_mod_cv);
         }
@@ -1229,5 +1457,94 @@ static jstring JNICALL mod_menu_native_set_move_speed(JNIEnv *env, jclass cls, j
              supported ? "false" : "true",
              supported ? "Movement speed (Run/Swim/Climb) set to " : "Speed hook unavailable; saved ",
              sp);
+    return (*env)->NewStringUTF(env, json);
+}
+
+static jstring JNICALL mod_menu_native_apply_map_stamps(
+        JNIEnv *env, jclass cls,
+        jfloatArray xz_arr, jintArray layer_arr, jintArray icon_arr, jint mode) {
+    (void)cls;
+    int m = (int)mode;
+    if (m < 0 || m > 3) m = 3;
+
+    uintptr_t main_base = (uintptr_t)runtime_module_base("main");
+    if (!main_base || !mm_is_game_ready(main_base)) {
+        return (*env)->NewStringUTF(env, "{\"ok\":false,\"message\":\"Load a save in-game first\"}");
+    }
+
+    int count = 0;
+    if (m == 0 || m == 1) {
+        if (!xz_arr || !layer_arr) {
+            return (*env)->NewStringUTF(env, "{\"ok\":false,\"message\":\"No map points supplied\"}");
+        }
+        jsize xz_len = (*env)->GetArrayLength(env, xz_arr);
+        jsize l_len = (*env)->GetArrayLength(env, layer_arr);
+        jsize i_len = icon_arr ? (*env)->GetArrayLength(env, icon_arr) : l_len;
+        count = (int)(xz_len / 2);
+        if (l_len < count) count = (int)l_len;
+        if (m == 0 && i_len < count) count = (int)i_len;
+        if (count > (int)MM_STAMP_MAX) count = (int)MM_STAMP_MAX;
+        if (count <= 0) {
+            return (*env)->NewStringUTF(env, "{\"ok\":false,\"message\":\"No matching locations for this filter\"}");
+        }
+    }
+
+    jfloat *xz = NULL;
+    jint *ly = NULL, *ic = NULL;
+    if (count > 0) {
+        xz = (*env)->GetFloatArrayElements(env, xz_arr, NULL);
+        ly = (*env)->GetIntArrayElements(env, layer_arr, NULL);
+        if (icon_arr && m == 0) ic = (*env)->GetIntArrayElements(env, icon_arr, NULL);
+    }
+
+    pthread_mutex_lock(&g_mod_mu);
+    memset(&g_mod_req, 0, sizeof g_mod_req);
+    g_mod_req.active = 1;
+    g_mod_req.kind = 4;
+    g_stamp_req.mode = m;
+    g_stamp_req.count = count;
+    g_stamp_req.out_added = 0;
+    g_stamp_req.out_skipped = 0;
+    g_stamp_req.out_used = 0;
+    g_stamp_req.out_total = 0;
+    for (int i = 0; i < count; i++) {
+        g_stamp_req.xz[2 * i] = xz ? (float)xz[2 * i] : 0.0f;
+        g_stamp_req.xz[2 * i + 1] = xz ? (float)xz[2 * i + 1] : 0.0f;
+        g_stamp_req.layer[i] = mm_stamp_layer_hash(ly ? (int)ly[i] : 0);
+        g_stamp_req.icon[i] = (m == 0 && ic) ? mm_stamp_icon_hash((int)ic[i]) : companion_hash("Invalid");
+    }
+    mm_update_pending_flag_locked();
+
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += 2;
+    while (!g_mod_req.done) {
+        if (pthread_cond_timedwait(&g_mod_cv, &g_mod_mu, &ts) == ETIMEDOUT) break;
+    }
+
+    int ok = 0, added = 0, skipped = 0, used = 0, total = 0;
+    char msg[160] = {0};
+    if (g_mod_req.done) {
+        ok = g_mod_req.ok;
+        added = g_stamp_req.out_added;
+        skipped = g_stamp_req.out_skipped;
+        used = g_stamp_req.out_used;
+        total = g_stamp_req.out_total;
+        snprintf(msg, sizeof msg, "%s", g_mod_req.message);
+    } else {
+        snprintf(msg, sizeof msg, "Game busy or paused; try again in play");
+    }
+    g_mod_req.active = 0;
+    mm_update_pending_flag_locked();
+    pthread_mutex_unlock(&g_mod_mu);
+
+    if (xz) (*env)->ReleaseFloatArrayElements(env, xz_arr, xz, JNI_ABORT);
+    if (ly) (*env)->ReleaseIntArrayElements(env, layer_arr, ly, JNI_ABORT);
+    if (ic) (*env)->ReleaseIntArrayElements(env, icon_arr, ic, JNI_ABORT);
+
+    char json[320];
+    snprintf(json, sizeof json,
+             "{\"ok\":%s,\"added\":%d,\"skipped\":%d,\"used\":%d,\"total\":%d,\"message\":\"%s\"}",
+             ok ? "true" : "false", added, skipped, used, total, msg);
     return (*env)->NewStringUTF(env, json);
 }

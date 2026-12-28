@@ -68,7 +68,7 @@ final class Settings {
      * Light is exactly the Retroid Pocket Duo's device-approved profile (540p scene, full shadows). */
     private static final String[][] PRESET_VALUES = {
         {"30", "off", "960x540", "balanced", "off", "fxaa", "high"},
-        {"45", "off", "game", "balanced", "off", "fxaa", "high"},
+        {"30", "off", "game", "balanced", "off", "fxaa", "high"},
         {"30", "on", "1152x648", null, "off", "fxaa", "high"},
         {"60", "off", "game", "balanced", "off", "fxaa", "high"},
     };
@@ -282,9 +282,9 @@ final class Settings {
                 // 45 fps own-clock cap (22.2 ms period) without slot-snapping down to 30 fps on non-Elite SD 8 Gen chips.
                 // Keep TOTK_GPU_TIME=hardware (otherwise TOTK_FPS60=1 defaults to inflated "latency" time),
                 // keep TOTK_FRAME_LAG=0 to avoid +1 frame input lag and mprotect lag-capture stalls,
-                // and set TOTK_VK_CHUNK_DRAWS=600 directly to keep GPU submission batching efficient.
+                // and leave TOTK_VK_CHUNK_DRAWS unset so it defaults back to upstream's 75 draws/chunk.
                 for (String setting : new String[]{"TOTK_GPU_TIME=hardware", "TOTK_UNCAPPED=1", "TOTK_UNCAPPED_HZ=45",
-                        "TOTK_UNCAPPED_INTERVAL=1", "TOTK_REALTIME=1", "TOTK_FRAME_LAG=0", "TOTK_VK_CHUNK_DRAWS=600",
+                        "TOTK_UNCAPPED_INTERVAL=1", "TOTK_REALTIME=1", "TOTK_FRAME_LAG=0",
                         "TOTK_FPS_AUTO=0", "TOTK_PACE=0", "TOTK_PRESENT_SLOTS=0", "TOTK_ACQUIRE_SLACK=0",
                         "TOTK_ACQUIRE_CLOCK=0", "TOTK_FRAME_RATE_HINT=1", "TOTK_FRAME_RATE_HINT_HZ=max"})
                     line(out, setting);

@@ -46,4 +46,6 @@ public final class ModMenuNative {
     public static native String nativeSetNoFog(boolean enabled);
 
     public static native String nativeSetMoveSpeed(int speedMult);
+
+    public static native String nativeApplyMapStamps(float[] xzPairs, int[] layers, int[] iconTypes, int mode);
 }

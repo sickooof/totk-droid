@@ -302,6 +302,7 @@ __attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM *vm, void *reserve
                 {"nativeSetTweaks", "(IZZZ)Ljava/lang/String;", (void *)mod_menu_native_set_tweaks},
                 {"nativeSetNoFog", "(Z)Ljava/lang/String;", (void *)mod_menu_native_set_no_fog},
                 {"nativeSetMoveSpeed", "(I)Ljava/lang/String;", (void *)mod_menu_native_set_move_speed},
+                {"nativeApplyMapStamps", "([F[I[II)Ljava/lang/String;", (void *)mod_menu_native_apply_map_stamps},
             };
             if ((*env)->RegisterNatives(env, mc, mod_methods, sizeof mod_methods / sizeof *mod_methods)) {
                 (*env)->ExceptionClear(env); fprintf(stderr, "[modmenu] RegisterNatives failed\n");

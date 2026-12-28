@@ -121,18 +121,31 @@ public final class ModMenuOverlay {
     private View playerDmgCard;
     private View playerSpeedCard;
 
-    // Map / Bosses tab state
+    // Map / Bosses tab state (one-tap live Purah Pad StampData writer)
     private static final String MAP_LOCATIONS_ASSET = "builtin_cheats/1.4.3/map_locations.json";
     private static final String[] MAP_LAYERS = {"All", "Depths", "Surface", "Sky", "Cave"};
-    private static final String[] MAP_CAT_LABELS = {
-            "Bosses", "Temple", "Gleeok", "Molduga", "Frox", "Lynel", "Construct",
-            "Hinox", "Stalnox", "Talus", "Kohga", "Gloom", "Phantom", "Story",
-            "Lightroots", "Shrines", "Towers"
+    private static final String[] MAP_CARD_KEYS = {
+            "Temple Boss", "Gleeok", "Molduga", "Frox", "Lynel", "Flux Construct",
+            "Hinox", "Stalnox", "Talus", "Master Kohga", "Gloom Spawn", "Phantom Ganon",
+            "Story Boss", "Lightroot", "Shrine", "Tower"
     };
-    private static final String[] MAP_CAT_KEYS = {
-            "BOSSES", "Temple Boss", "Gleeok", "Molduga", "Frox", "Lynel", "Flux Construct",
-            "Hinox", "Stalnox", "Talus", "Master Kohga", "Gloom Spawn", "Phantom Ganon", "Story Boss",
-            "Lightroot", "Shrine", "Tower"
+    private static final String[] MAP_CARD_TITLES = {
+            "Temple Bosses", "Gleeoks", "Moldugas", "Frox", "Lynels", "Flux Constructs",
+            "Hinox", "Stalnox", "Talus", "Master Kohga", "Gloom Spawn", "Phantom Ganon",
+            "Story Bosses", "Lightroots", "Shrines", "Skyview Towers"
+    };
+    private static final String[] MAP_CARD_SUBS = {
+            "Colgera, Mucktorok, Gohma, Gibdo", "Flame, Frost, Thunder & King", "Gerudo Desert",
+            "Normal, Obsidian & Blue-White", "Red, Blue, White, Silver & Armored", "I, II & III (Sky & Depths)",
+            "Normal, Blue & Black", "Night / Underground", "Stone, Luminous, Rare, Battle, Igneo, Frost",
+            "All 4 Depths mines", "Gloom hand ambushes", "Castle & Gloom's Approach",
+            "Temple & finale bosses", "All 120 Depths Lightroots", "Surface, Sky & Cave", "All 15 Skyview Towers"
+    };
+    // Icon enum indices matching companion_snapshot.c STAMPS[]: 1=Sword, 4=Rhombus, 6=Star, 8=Skull, 10=Ore
+    private static final int[] MAP_CARD_ICONS = {
+            1, 8, 8, 8, 8, 4,
+            8, 8, 10, 8, 8, 8,
+            6, 6, 6, 6
     };
 
     private static final class MapEntry {
@@ -140,39 +153,32 @@ public final class ModMenuOverlay {
         final String name;
         final String layer;
         final int x, y, z;
-        final String nearest;
-        final int dist;
-        final String note;
 
-        MapEntry(String cat, String name, String layer, int x, int y, int z, String nearest, int dist, String note) {
+        MapEntry(String cat, String name, String layer, int x, int y, int z) {
             this.cat = cat;
             this.name = name;
             this.layer = layer;
             this.x = x;
             this.y = y;
             this.z = z;
-            this.nearest = nearest;
-            this.dist = dist;
-            this.note = note;
-        }
-
-        boolean isLandmark() {
-            return "Lightroot".equals(cat) || "Shrine".equals(cat) || "Tower".equals(cat);
         }
     }
 
     private volatile List<MapEntry> allMapEntries;
     private boolean mapLoading;
-    private final List<MapEntry> filteredMapEntries = new ArrayList<>();
     private int mapLayerIdx = 0;
-    private int mapCatIdx = 0;
     private int mapFocusIdx = 0;
+    private int mapUsedStamps = -1;
+    private int mapTotalStamps = 300;
+    private long clearAllArmedAtMs = 0L;
     private final TextView[] mapLayerBtns = new TextView[MAP_LAYERS.length];
-    private final TextView[] mapCatBtns = new TextView[MAP_CAT_KEYS.length];
+    private final LinearLayout[] mapCards = new LinearLayout[MAP_CARD_KEYS.length];
+    private final TextView[] mapCardCounts = new TextView[MAP_CARD_KEYS.length];
+    private final TextView[] mapCardBadges = new TextView[MAP_CARD_KEYS.length];
+    private final boolean[] mapCardStamped = new boolean[MAP_CARD_KEYS.length];
     private TextView mapCountLabel;
-    private ListView mapListView;
-    private BaseAdapter mapAdapter;
-    private HorizontalScrollView mapCatScroll;
+    private TextView mapClearAllBtn;
+    private ScrollView mapScroll;
 
     private final Runnable autoRefreshTask = new Runnable() {
         @Override public void run() {
@@ -555,7 +561,8 @@ public final class ModMenuOverlay {
             contentHost.addView(buildMapView(), new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             ensureMapLoaded();
-            showBanner("Tap any row to copy Purah Pad (X, Y, Z) \u00b7 ZL/ZR Category \u00b7 X Layer", false);
+            refreshMapStampCount();
+            showBanner("Tap any card to stamp ALL variants on your Purah Pad map \u00b7 ZL/ZR Layer \u00b7 X Clear Mod", false);
         }
     }
 
@@ -1234,9 +1241,16 @@ public final class ModMenuOverlay {
                 () -> bridge.grantPack("vehicle_kit"));
         playerRows.add(pVehicle); body.addView(pVehicle);
 
+        View pAutobuild = makeActionRow(
+                "Unlock Autobuild",
+                "Sets IsGet.Obj_AutoBuilder (0x51330f2b) without altering other quest progress. Save & reload to refresh the L wheel.",
+                "Unlock",
+                () -> bridge.grantPack("autobuild"));
+        playerRows.add(pAutobuild); body.addView(pAutobuild);
+
         View pBlueprint = makeActionRow(
                 "Import 11-Fan Speed Flyer Blueprint",
-                "Adds the HyruleWorks 19-part Shrine Rail + 11-Fan flyer (57 Zonaite) to your Autobuild history on next launch. Requires Autobuild unlocked in-game.",
+                "Adds the HyruleWorks 19-part Shrine Rail + 11-Fan flyer (57 Zonaite) to your Autobuild history on next launch.",
                 "Queue",
                 () -> bridge.queueBlueprint("speed_blueprint"));
         playerRows.add(pBlueprint); body.addView(pBlueprint);
@@ -1312,203 +1326,175 @@ public final class ModMenuOverlay {
     }
 
     // -------------------------------------------------------------------------
-    // Tab 4: Map (All Bosses, Gloom Spawn, Lightroots, Shrines & Towers)
+    // Tab 4: Map (One-Tap Live Purah Pad Stamps — All Variants per Boss Family)
     // -------------------------------------------------------------------------
 
     private View buildMapView() {
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
 
-        // Row 1: Layer filter pills + entry counter
-        LinearLayout layerRow = new LinearLayout(activity);
-        layerRow.setOrientation(LinearLayout.HORIZONTAL);
-        layerRow.setGravity(Gravity.CENTER_VERTICAL);
-        layerRow.setPadding(0, 0, 0, px(5));
+        // Top bar: Layer filter pills + live Stamp count + Clear Mod + Clear All (2-tap confirm)
+        LinearLayout topBar = new LinearLayout(activity);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(0, 0, 0, px(6));
 
         for (int i = 0; i < MAP_LAYERS.length; i++) {
             final int idx = i;
             TextView pill = new TextView(activity);
             pill.setText(MAP_LAYERS[i]);
-            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f);
             pill.setTypeface(Typeface.DEFAULT_BOLD);
-            pill.setPadding(px(10), px(4), px(10), px(4));
+            pill.setPadding(px(9), px(4), px(9), px(4));
             pill.setClickable(true);
             pill.setOnClickListener(v -> {
                 mapLayerIdx = idx;
-                mapFocusIdx = 0;
-                styleMapPills();
-                applyMapFilters();
+                refreshMapCards();
             });
             mapLayerBtns[i] = pill;
-            layerRow.addView(pill, marginLp(0, 0, px(5), 0));
+            topBar.addView(pill, marginLp(0, 0, px(4), 0));
         }
 
-        View spacer = new View(activity);
-        layerRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        topBar.addView(new View(activity), new LinearLayout.LayoutParams(0, 1, 1f));
 
         mapCountLabel = new TextView(activity);
         mapCountLabel.setTextColor(COL_GOLD);
-        mapCountLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        mapCountLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f);
         mapCountLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        mapCountLabel.setText("Loading\u2026");
-        layerRow.addView(mapCountLabel);
-        root.addView(layerRow);
+        mapCountLabel.setPadding(0, 0, px(8), 0);
+        updateMapCountLabel();
+        topBar.addView(mapCountLabel);
 
-        // Row 2: Horizontally scrollable category pills
-        mapCatScroll = new HorizontalScrollView(activity);
-        mapCatScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout catRow = new LinearLayout(activity);
-        catRow.setOrientation(LinearLayout.HORIZONTAL);
-        catRow.setGravity(Gravity.CENTER_VERTICAL);
-        for (int i = 0; i < MAP_CAT_KEYS.length; i++) {
-            final int idx = i;
-            TextView pill = new TextView(activity);
-            pill.setText(MAP_CAT_LABELS[i]);
-            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-            pill.setTypeface(Typeface.DEFAULT_BOLD);
-            pill.setPadding(px(9), px(4), px(9), px(4));
-            pill.setSingleLine(true);
-            pill.setClickable(true);
-            pill.setOnClickListener(v -> {
-                mapCatIdx = idx;
-                mapFocusIdx = 0;
-                styleMapPills();
-                applyMapFilters();
-            });
-            mapCatBtns[i] = pill;
-            catRow.addView(pill, marginLp(0, 0, px(4), 0));
-        }
-        mapCatScroll.addView(catRow);
-        LinearLayout.LayoutParams catLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        catLp.bottomMargin = px(6);
-        root.addView(mapCatScroll, catLp);
+        TextView clearModBtn = new TextView(activity);
+        clearModBtn.setText("Clear Mod");
+        clearModBtn.setTextColor(COL_TEXT);
+        clearModBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        clearModBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        clearModBtn.setPadding(px(8), px(4), px(8), px(4));
+        clearModBtn.setBackground(roundRect(0x44402818, COL_WARN, 0.9f, 5, 5, 5, 5));
+        clearModBtn.setClickable(true);
+        clearModBtn.setOnClickListener(v -> clearModStamps());
+        topBar.addView(clearModBtn, marginLp(0, 0, px(5), 0));
 
-        // Recycled ListView for smooth 60fps scrolling across 653 entries
-        mapListView = new ListView(activity);
-        mapListView.setDivider(new ColorDrawable(0x229EB36B));
-        mapListView.setDividerHeight(Math.max(1, px(0.6f)));
-        mapListView.setSelector(new ColorDrawable(0x00000000));
-        mapListView.setCacheColorHint(0x00000000);
-        mapListView.setFastScrollEnabled(true);
-        mapAdapter = new BaseAdapter() {
-            @Override public int getCount() { return filteredMapEntries.size(); }
-            @Override public Object getItem(int pos) { return filteredMapEntries.get(pos); }
-            @Override public long getItemId(int pos) { return pos; }
+        mapClearAllBtn = new TextView(activity);
+        mapClearAllBtn.setText("Clear All");
+        mapClearAllBtn.setTextColor(0xFFFFB0B0);
+        mapClearAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        mapClearAllBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        mapClearAllBtn.setPadding(px(8), px(4), px(8), px(4));
+        mapClearAllBtn.setBackground(roundRect(0x383A1818, 0x99FF6B6B, 0.9f, 5, 5, 5, 5));
+        mapClearAllBtn.setClickable(true);
+        mapClearAllBtn.setOnClickListener(v -> onClearAllClicked());
+        topBar.addView(mapClearAllBtn);
+        root.addView(topBar);
 
-            @Override public View getView(int pos, View convertView, ViewGroup parent) {
-                MapRowHolder h;
-                if (convertView == null) {
-                    LinearLayout row = new LinearLayout(activity);
-                    row.setOrientation(LinearLayout.HORIZONTAL);
-                    row.setGravity(Gravity.CENTER_VERTICAL);
-                    row.setPadding(px(9), px(6), px(9), px(6));
+        // Clean 3-column grid of one-tap Boss / Landmark family cards
+        mapScroll = new ScrollView(activity);
+        mapScroll.setFillViewport(false);
+        LinearLayout gridHost = new LinearLayout(activity);
+        gridHost.setOrientation(LinearLayout.VERTICAL);
 
-                    View dot = new View(activity);
-                    LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(px(7), px(7));
-                    dotLp.rightMargin = px(9);
-                    row.addView(dot, dotLp);
-
-                    LinearLayout left = new LinearLayout(activity);
-                    left.setOrientation(LinearLayout.VERTICAL);
-                    TextView name = new TextView(activity);
-                    name.setTextColor(COL_TEXT);
-                    name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-                    name.setTypeface(Typeface.DEFAULT_BOLD);
-                    name.setSingleLine(true);
-                    name.setEllipsize(TextUtils.TruncateAt.END);
-                    TextView sub = new TextView(activity);
-                    sub.setTextColor(COL_MUTED);
-                    sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
-                    sub.setSingleLine(true);
-                    sub.setEllipsize(TextUtils.TruncateAt.END);
-                    left.addView(name);
-                    left.addView(sub);
-                    row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-                    LinearLayout right = new LinearLayout(activity);
-                    right.setOrientation(LinearLayout.VERTICAL);
-                    right.setGravity(Gravity.END);
-                    TextView coords = new TextView(activity);
-                    coords.setTextColor(COL_GOLD);
-                    coords.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-                    coords.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-                    coords.setSingleLine(true);
-                    TextView layerBadge = new TextView(activity);
-                    layerBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.8f);
-                    layerBadge.setTypeface(Typeface.DEFAULT_BOLD);
-                    layerBadge.setPadding(px(5), px(1), px(5), px(1));
-                    right.addView(coords);
-                    right.addView(layerBadge, marginLp(0, px(2), 0, 0));
-                    row.addView(right, marginLp(px(8), 0, 0, 0));
-
-                    h = new MapRowHolder(row, dot, name, sub, coords, layerBadge);
-                    row.setTag(h);
-                    convertView = row;
-                } else {
-                    h = (MapRowHolder) convertView.getTag();
+        int cols = 3;
+        int total = MAP_CARD_KEYS.length;
+        int rows = (total + cols - 1) / cols;
+        for (int r = 0; r < rows; r++) {
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < cols; c++) {
+                final int idx = r * cols + c;
+                if (idx >= total) {
+                    LinearLayout.LayoutParams emptyLp = new LinearLayout.LayoutParams(0, 1, 1f);
+                    emptyLp.leftMargin = c > 0 ? px(6) : 0;
+                    row.addView(new View(activity), emptyLp);
+                    continue;
                 }
+                LinearLayout card = new LinearLayout(activity);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(px(10), px(8), px(10), px(8));
+                card.setClickable(true);
+                card.setFocusable(false);
 
-                MapEntry e = filteredMapEntries.get(pos);
-                int accent = mapAccentColor(e.cat);
-                h.dot.setBackground(roundRect(accent, 0, 0, 4, 4, 4, 4));
-                h.name.setText(e.name);
+                LinearLayout head = new LinearLayout(activity);
+                head.setOrientation(LinearLayout.HORIZONTAL);
+                head.setGravity(Gravity.CENTER_VERTICAL);
 
-                StringBuilder sb = new StringBuilder();
-                if (!e.nearest.isEmpty()) {
-                    sb.append(e.nearest);
-                    if (e.dist > 0) sb.append(" \u00b7 ").append(e.dist).append("m");
-                }
-                if (!e.note.isEmpty()) {
-                    if (sb.length() > 0) sb.append(" \u00b7 ");
-                    sb.append(e.note);
-                }
-                if (sb.length() == 0) sb.append(e.cat);
-                h.sub.setText(sb.toString());
+                View dot = new View(activity);
+                int accent = mapAccentColor(MAP_CARD_KEYS[idx]);
+                dot.setBackground(roundRect(accent, 0, 0, 5, 5, 5, 5));
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(px(8), px(8));
+                dlp.rightMargin = px(7);
+                head.addView(dot, dlp);
 
-                h.coords.setText(String.format(Locale.US, "%d, %d, %d", e.x, e.y, e.z));
-                h.layerBadge.setText(e.layer);
-                int lCol = mapLayerColor(e.layer);
-                h.layerBadge.setTextColor(lCol);
-                h.layerBadge.setBackground(roundRect((lCol & 0x00FFFFFF) | 0x26000000,
-                        (lCol & 0x00FFFFFF) | 0x77000000, 0.7f, 4, 4, 4, 4));
+                TextView title = new TextView(activity);
+                title.setText(MAP_CARD_TITLES[idx]);
+                title.setTextColor(COL_TEXT);
+                title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                title.setTypeface(Typeface.DEFAULT_BOLD);
+                title.setSingleLine(true);
+                title.setEllipsize(TextUtils.TruncateAt.END);
+                head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-                boolean foc = (pos == mapFocusIdx);
-                convertView.setBackground(roundRect(
-                        foc ? COL_CARD_ACTIVE : (pos % 2 == 0 ? 0x28101712 : 0x160C120E),
-                        foc ? COL_BORDER_GLOW : 0x00000000,
-                        foc ? 1.2f : 0f, 5, 5, 5, 5));
-                return convertView;
+                TextView cnt = new TextView(activity);
+                cnt.setTextColor(accent);
+                cnt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                cnt.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                head.addView(cnt, marginLp(px(6), 0, 0, 0));
+                card.addView(head);
+
+                LinearLayout subRow = new LinearLayout(activity);
+                subRow.setOrientation(LinearLayout.HORIZONTAL);
+                subRow.setGravity(Gravity.CENTER_VERTICAL);
+                subRow.setPadding(0, px(3), 0, 0);
+
+                TextView sub = new TextView(activity);
+                sub.setText(MAP_CARD_SUBS[idx]);
+                sub.setTextColor(COL_MUTED);
+                sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+                sub.setSingleLine(true);
+                sub.setEllipsize(TextUtils.TruncateAt.END);
+                subRow.addView(sub, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView badge = new TextView(activity);
+                badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.8f);
+                badge.setTypeface(Typeface.DEFAULT_BOLD);
+                badge.setPadding(px(5), px(1), px(5), px(1));
+                badge.setVisibility(View.GONE);
+                subRow.addView(badge, marginLp(px(4), 0, 0, 0));
+                card.addView(subRow);
+
+                card.setOnClickListener(v -> {
+                    mapFocusIdx = idx;
+                    stampFamily(idx);
+                });
+
+                mapCards[idx] = card;
+                mapCardCounts[idx] = cnt;
+                mapCardBadges[idx] = badge;
+
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                clp.leftMargin = c > 0 ? px(6) : 0;
+                row.addView(card, clp);
             }
-        };
-        mapListView.setAdapter(mapAdapter);
-        mapListView.setOnItemClickListener((parent, view, pos, id) -> {
-            mapFocusIdx = pos;
-            mapAdapter.notifyDataSetChanged();
-            copyMapEntry(filteredMapEntries.get(pos));
-        });
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = px(6);
+            gridHost.addView(row, rlp);
+        }
 
-        root.addView(mapListView, new LinearLayout.LayoutParams(
+        TextView helper = new TextView(activity);
+        helper.setText("All variants of each boss are stamped onto your in-game Purah Pad map in one tap (auto-saves with your game). Clear Mod only removes stamps placed here.");
+        helper.setTextColor(0xBB9EB36B);
+        helper.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.8f);
+        helper.setPadding(px(4), px(2), px(4), px(4));
+        gridHost.addView(helper);
+
+        mapScroll.addView(gridHost);
+        root.addView(mapScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        styleMapPills();
-        if (allMapEntries != null) {
-            applyMapFilters();
-        }
+        refreshMapCards();
         return root;
-    }
-
-    private static final class MapRowHolder {
-        final View root, dot;
-        final TextView name, sub, coords, layerBadge;
-        MapRowHolder(View root, View dot, TextView name, TextView sub, TextView coords, TextView layerBadge) {
-            this.root = root;
-            this.dot = dot;
-            this.name = name;
-            this.sub = sub;
-            this.coords = coords;
-            this.layerBadge = layerBadge;
-        }
     }
 
     private void ensureMapLoaded() {
@@ -1531,16 +1517,12 @@ public final class ModMenuOverlay {
                             o.optString("l", ""),
                             o.optInt("x", 0),
                             o.optInt("y", 0),
-                            o.optInt("z", 0),
-                            o.optString("nr", ""),
-                            o.optInt("d", 0),
-                            o.optString("nt", "")
+                            o.optInt("z", 0)
                     ));
                 }
             } catch (Exception ex) {
                 main.post(() -> {
                     mapLoading = false;
-                    if (mapCountLabel != null) mapCountLabel.setText("Error loading map data");
                     showBanner("Failed to load map_locations.json: " + ex.getMessage(), true);
                 });
                 return;
@@ -1549,13 +1531,32 @@ public final class ModMenuOverlay {
             main.post(() -> {
                 mapLoading = false;
                 if (open && currentTab == TopTab.MAP) {
-                    applyMapFilters();
+                    refreshMapCards();
                 }
             });
         });
     }
 
-    private void styleMapPills() {
+    private List<MapEntry> entriesForCard(int idx) {
+        List<MapEntry> out = new ArrayList<>();
+        if (allMapEntries == null || idx < 0 || idx >= MAP_CARD_KEYS.length) return out;
+        String key = MAP_CARD_KEYS[idx];
+        String layerFilter = MAP_LAYERS[mapLayerIdx];
+        for (MapEntry e : allMapEntries) {
+            if (!key.equals(e.cat)) continue;
+            if (!"All".equals(layerFilter) && !layerFilter.equals(e.layer)) continue;
+            out.add(e);
+        }
+        return out;
+    }
+
+    private static int mapLayerEnum(String layer) {
+        if ("Sky".equals(layer)) return 1;
+        if ("Depths".equals(layer)) return 2;
+        return 0; // Surface / Cave -> Ground
+    }
+
+    private void refreshMapCards() {
         for (int i = 0; i < mapLayerBtns.length; i++) {
             TextView tv = mapLayerBtns[i];
             if (tv == null) continue;
@@ -1565,60 +1566,208 @@ public final class ModMenuOverlay {
                     ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.1f, 6, 6, 6, 6)
                     : roundRect(0x440D130F, COL_BORDER_DIM, 0.7f, 6, 6, 6, 6));
         }
-        for (int i = 0; i < mapCatBtns.length; i++) {
-            TextView tv = mapCatBtns[i];
-            if (tv == null) continue;
-            boolean on = (i == mapCatIdx);
-            tv.setTextColor(on ? COL_TEXT : COL_MUTED);
-            tv.setBackground(on
-                    ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.1f, 6, 6, 6, 6)
-                    : roundRect(0x330D130F, COL_BORDER_DIM, 0.6f, 6, 6, 6, 6));
-        }
-        if (mapCatScroll != null && mapCatBtns[mapCatIdx] != null) {
-            final View target = mapCatBtns[mapCatIdx];
-            mapCatScroll.post(() -> {
-                int x = target.getLeft() - px(24);
-                mapCatScroll.smoothScrollTo(Math.max(0, x), 0);
-            });
-        }
-    }
-
-    private void applyMapFilters() {
-        if (allMapEntries == null) return;
-        String layerFilter = MAP_LAYERS[mapLayerIdx];
-        String catKey = MAP_CAT_KEYS[mapCatIdx];
-        filteredMapEntries.clear();
-        for (MapEntry e : allMapEntries) {
-            if (!"All".equals(layerFilter) && !layerFilter.equals(e.layer)) continue;
-            if ("BOSSES".equals(catKey)) {
-                if (e.isLandmark()) continue;
-            } else if (!catKey.equals(e.cat)) {
-                continue;
+        for (int i = 0; i < MAP_CARD_KEYS.length; i++) {
+            LinearLayout card = mapCards[i];
+            if (card == null) continue;
+            int cnt = allMapEntries != null ? entriesForCard(i).size() : 0;
+            if (mapCardCounts[i] != null) {
+                mapCardCounts[i].setText(allMapEntries != null ? String.valueOf(cnt) : "\u2026");
             }
-            filteredMapEntries.add(e);
+            boolean foc = (i == mapFocusIdx);
+            boolean stamped = mapCardStamped[i];
+            int accent = mapAccentColor(MAP_CARD_KEYS[i]);
+            int fill = stamped ? 0x331F3A26 : (foc ? COL_CARD_ACTIVE : 0x38101712);
+            int stroke = foc ? COL_BORDER_GLOW : (stamped ? 0xFF6FE6A0 : COL_BORDER_DIM);
+            float sw = foc ? 1.5f : (stamped ? 1.1f : 0.7f);
+            card.setBackground(roundRect(fill, stroke, sw, 7, 7, 7, 7));
+            card.setAlpha(allMapEntries == null || cnt > 0 ? 1f : 0.42f);
+            if (mapCardBadges[i] != null) {
+                if (stamped) {
+                    mapCardBadges[i].setText("\u2713 Marked");
+                    mapCardBadges[i].setTextColor(0xFF8EF5A8);
+                    mapCardBadges[i].setBackground(roundRect(0x33205030, 0x778EF5A8, 0.6f, 4, 4, 4, 4));
+                    mapCardBadges[i].setVisibility(View.VISIBLE);
+                } else {
+                    mapCardBadges[i].setVisibility(View.GONE);
+                }
+            }
         }
-        if (mapFocusIdx >= filteredMapEntries.size()) {
-            mapFocusIdx = Math.max(0, filteredMapEntries.size() - 1);
-        }
-        if (mapCountLabel != null) {
-            mapCountLabel.setText(filteredMapEntries.size() + " entries");
-        }
-        if (mapAdapter != null) mapAdapter.notifyDataSetChanged();
-        if (mapListView != null && !filteredMapEntries.isEmpty()) {
-            mapListView.setSelection(0);
+        if (mapScroll != null && mapFocusIdx >= 0 && mapFocusIdx < mapCards.length && mapCards[mapFocusIdx] != null) {
+            final View row = (View) mapCards[mapFocusIdx].getParent();
+            if (row != null) {
+                mapScroll.post(() -> {
+                    int top = row.getTop(), bot = row.getBottom();
+                    int sy = mapScroll.getScrollY(), h = mapScroll.getHeight();
+                    if (top < sy) mapScroll.smoothScrollTo(0, Math.max(0, top - px(6)));
+                    else if (bot > sy + h) mapScroll.smoothScrollTo(0, bot - h + px(6));
+                });
+            }
         }
     }
 
-    private void copyMapEntry(MapEntry e) {
-        if (e == null) return;
-        String text = String.format(Locale.US, "%s (%s): %d, %d, %d", e.name, e.layer, e.x, e.y, e.z);
+    private void updateMapCountLabel() {
+        if (mapCountLabel == null) return;
+        if (mapUsedStamps < 0) mapCountLabel.setText("Stamps: \u2014 / " + mapTotalStamps);
+        else mapCountLabel.setText("Stamps: " + mapUsedStamps + " / " + mapTotalStamps);
+    }
+
+    private void parseStampCounts(String msg) {
+        if (msg == null) return;
+        int sl = msg.indexOf('/');
+        if (sl <= 0) return;
+        int s = sl - 1;
+        while (s >= 0 && Character.isDigit(msg.charAt(s))) s--;
+        int e = sl + 1;
+        while (e < msg.length() && Character.isDigit(msg.charAt(e))) e++;
         try {
-            ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("TotK Coords", text));
-        } catch (RuntimeException ignored) {
+            if (s + 1 < sl && sl + 1 < e) {
+                mapUsedStamps = Integer.parseInt(msg.substring(s + 1, sl));
+                mapTotalStamps = Integer.parseInt(msg.substring(sl + 1, e));
+            }
+        } catch (NumberFormatException ignored) {
         }
-        String near = !e.nearest.isEmpty() ? " \u00b7 Near " + e.nearest + (e.dist > 0 ? " (" + e.dist + "m)" : "") : "";
-        showBanner("Copied " + text + near, false);
+    }
+
+    private void refreshMapStampCount() {
+        worker.execute(() -> {
+            ModMenuBridge.ActionResult res = bridge.applyMapStamps(null, null, null, 3);
+            main.post(() -> {
+                if (res != null && res.ok) {
+                    parseStampCounts(res.message);
+                    updateMapCountLabel();
+                }
+            });
+        });
+    }
+
+    private java.util.Set<String> loadModStampKeys() {
+        java.util.Set<String> saved = activity.getSharedPreferences("totk_mod_stamps", Context.MODE_PRIVATE)
+                .getStringSet("placed_v1", null);
+        return saved != null ? new java.util.HashSet<>(saved) : new java.util.HashSet<>();
+    }
+
+    private void saveModStampKeys(java.util.Set<String> keys) {
+        activity.getSharedPreferences("totk_mod_stamps", Context.MODE_PRIVATE)
+                .edit().putStringSet("placed_v1", keys).apply();
+    }
+
+    private void stampFamily(int idx) {
+        if (allMapEntries == null) {
+            showBanner("Still loading map data\u2026", true);
+            return;
+        }
+        List<MapEntry> list = entriesForCard(idx);
+        if (list.isEmpty()) {
+            showBanner("No " + MAP_CARD_TITLES[idx] + " in " + MAP_LAYERS[mapLayerIdx], true);
+            return;
+        }
+        int n = Math.min(list.size(), 300);
+        final float[] xz = new float[n * 2];
+        final int[] layers = new int[n];
+        final int[] icons = new int[n];
+        final List<String> placedKeys = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            MapEntry e = list.get(i);
+            // TotK world X/Z (MapRenderer.java): X = Purah X, Z = -Purah Y (North is -Z).
+            xz[2 * i] = (float) e.x;
+            xz[2 * i + 1] = (float) (-e.y);
+            layers[i] = mapLayerEnum(e.layer);
+            icons[i] = MAP_CARD_ICONS[idx];
+            placedKeys.add(layers[i] + ":" + e.x + ":" + (-e.y));
+        }
+        showBanner("Marking " + MAP_CARD_TITLES[idx] + " (" + n + ")\u2026", false);
+        worker.execute(() -> {
+            ModMenuBridge.ActionResult res = bridge.applyMapStamps(xz, layers, icons, 0);
+            if (res.ok) {
+                java.util.Set<String> tracked = loadModStampKeys();
+                tracked.addAll(placedKeys);
+                saveModStampKeys(tracked);
+            }
+            main.post(() -> {
+                if (res.ok) {
+                    mapCardStamped[idx] = true;
+                    parseStampCounts(res.message);
+                    updateMapCountLabel();
+                }
+                refreshMapCards();
+                showBanner(MAP_CARD_TITLES[idx] + ": " + res.message, !res.ok || res.stubbed);
+            });
+        });
+    }
+
+    private void clearModStamps() {
+        java.util.Set<String> tracked = loadModStampKeys();
+        if (tracked.isEmpty()) {
+            showBanner("No mod-placed stamps recorded yet (use Clear All to wipe manual stamps)", true);
+            return;
+        }
+        List<String> keys = new ArrayList<>(tracked);
+        int n = Math.min(keys.size(), 300);
+        final float[] xz = new float[n * 2];
+        final int[] layers = new int[n];
+        int valid = 0;
+        for (int i = 0; i < keys.size() && valid < 300; i++) {
+            String[] parts = keys.get(i).split(":");
+            if (parts.length != 3) continue;
+            try {
+                layers[valid] = Integer.parseInt(parts[0]);
+                xz[2 * valid] = Float.parseFloat(parts[1]);
+                xz[2 * valid + 1] = Float.parseFloat(parts[2]);
+                valid++;
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        if (valid == 0) {
+            saveModStampKeys(new java.util.HashSet<>());
+            showBanner("No mod stamps to remove", true);
+            return;
+        }
+        final float[] trimmedXz = java.util.Arrays.copyOf(xz, valid * 2);
+        final int[] trimmedLy = java.util.Arrays.copyOf(layers, valid);
+        worker.execute(() -> {
+            ModMenuBridge.ActionResult res = bridge.applyMapStamps(trimmedXz, trimmedLy, null, 1);
+            if (res.ok) saveModStampKeys(new java.util.HashSet<>());
+            main.post(() -> {
+                if (res.ok) {
+                    java.util.Arrays.fill(mapCardStamped, false);
+                    parseStampCounts(res.message);
+                    updateMapCountLabel();
+                }
+                refreshMapCards();
+                showBanner(res.message, !res.ok || res.stubbed);
+            });
+        });
+    }
+
+    private void onClearAllClicked() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (clearAllArmedAtMs == 0L || now - clearAllArmedAtMs > 3500L) {
+            clearAllArmedAtMs = now;
+            if (mapClearAllBtn != null) mapClearAllBtn.setText("Tap again?");
+            showBanner("Tap Clear All again within 3s to erase ALL 300 map stamps (including manual ones)", true);
+            main.postDelayed(() -> {
+                if (mapClearAllBtn != null && android.os.SystemClock.uptimeMillis() - clearAllArmedAtMs >= 3400L) {
+                    clearAllArmedAtMs = 0L;
+                    mapClearAllBtn.setText("Clear All");
+                }
+            }, 3500L);
+            return;
+        }
+        clearAllArmedAtMs = 0L;
+        if (mapClearAllBtn != null) mapClearAllBtn.setText("Clear All");
+        worker.execute(() -> {
+            ModMenuBridge.ActionResult res = bridge.applyMapStamps(null, null, null, 2);
+            if (res.ok) saveModStampKeys(new java.util.HashSet<>());
+            main.post(() -> {
+                if (res.ok) {
+                    java.util.Arrays.fill(mapCardStamped, false);
+                    parseStampCounts(res.message);
+                    updateMapCountLabel();
+                }
+                refreshMapCards();
+                showBanner(res.message, !res.ok || res.stubbed);
+            });
+        });
     }
 
     private static int mapAccentColor(String cat) {
@@ -1640,16 +1789,6 @@ public final class ModMenuOverlay {
             case "Shrine": return 0xFF7CFF9B;
             case "Tower": return 0xFFFFE57F;
             default: return COL_GOLD;
-        }
-    }
-
-    private static int mapLayerColor(String layer) {
-        switch (layer) {
-            case "Depths": return 0xFFD88CFF;
-            case "Sky": return 0xFF7AD4FF;
-            case "Cave": return 0xFFFFB454;
-            case "Surface":
-            default: return 0xFF8BE08B;
         }
     }
 
@@ -1729,30 +1868,27 @@ public final class ModMenuOverlay {
                 playerRows.get(playerFocusIdx).performClick();
             }
         } else {
+            int max = MAP_CARD_KEYS.length - 1;
             if (action == 9 || action == 10) {
-                int n = MAP_CAT_KEYS.length;
-                mapCatIdx = (mapCatIdx + (action == 10 ? 1 : n - 1)) % n;
-                mapFocusIdx = 0;
-                styleMapPills();
-                applyMapFilters();
+                int n = MAP_LAYERS.length;
+                mapLayerIdx = (mapLayerIdx + (action == 10 ? 1 : n - 1)) % n;
+                refreshMapCards();
             } else if (action == 11) {
-                mapLayerIdx = (mapLayerIdx + 1) % MAP_LAYERS.length;
-                mapFocusIdx = 0;
-                styleMapPills();
-                applyMapFilters();
-            } else if (!filteredMapEntries.isEmpty()) {
-                if (action == 1) mapFocusIdx = Math.max(0, mapFocusIdx - 1);
-                else if (action == 2) mapFocusIdx = Math.min(filteredMapEntries.size() - 1, mapFocusIdx + 1);
-                else if (action == 3) mapFocusIdx = Math.max(0, mapFocusIdx - 10);
-                else if (action == 4) mapFocusIdx = Math.min(filteredMapEntries.size() - 1, mapFocusIdx + 10);
-                else if (action == 5) {
-                    copyMapEntry(filteredMapEntries.get(mapFocusIdx));
-                    return;
-                } else {
-                    return;
-                }
-                if (mapAdapter != null) mapAdapter.notifyDataSetChanged();
-                if (mapListView != null) mapListView.smoothScrollToPosition(mapFocusIdx);
+                clearModStamps();
+            } else if (action == 1) {
+                mapFocusIdx = Math.max(0, mapFocusIdx - 3);
+                refreshMapCards();
+            } else if (action == 2) {
+                mapFocusIdx = Math.min(max, mapFocusIdx + 3);
+                refreshMapCards();
+            } else if (action == 3) {
+                mapFocusIdx = Math.max(0, mapFocusIdx - 1);
+                refreshMapCards();
+            } else if (action == 4) {
+                mapFocusIdx = Math.min(max, mapFocusIdx + 1);
+                refreshMapCards();
+            } else if (action == 5) {
+                stampFamily(mapFocusIdx);
             }
         }
     }

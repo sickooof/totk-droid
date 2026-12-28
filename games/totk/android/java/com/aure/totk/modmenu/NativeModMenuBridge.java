@@ -454,6 +454,27 @@ public final class NativeModMenuBridge implements ModMenuBridge {
     }
 
     @Override
+    public ActionResult applyMapStamps(float[] xzPairs, int[] layers, int[] iconTypes, int mode) {
+        if (!ModMenuNative.isLoaded()) {
+            return new ActionResult(false, true, "Runtime offline — launch a save first");
+        }
+        try {
+            String raw = ModMenuNative.nativeApplyMapStamps(xzPairs, layers, iconTypes, mode);
+            JSONObject obj = new JSONObject(raw == null ? "{}" : raw);
+            boolean ok = obj.optBoolean("ok", false);
+            int used = obj.optInt("used", -1);
+            int total = obj.optInt("total", 300);
+            String msg = obj.optString("message", ok ? "Map stamps updated" : "Could not update map stamps");
+            if (ok && used >= 0 && !msg.contains("/")) {
+                msg = msg + " (" + used + "/" + total + ")";
+            }
+            return new ActionResult(ok, false, msg);
+        } catch (Throwable t) {
+            return new ActionResult(false, true, "Map stamp hook unavailable");
+        }
+    }
+
+    @Override
     public ActionResult applyLocks(LocksState next) {
         locks.healthLock = next.healthLock;
         locks.noGloomDamage = next.noGloomDamage;

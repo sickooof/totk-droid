@@ -37,7 +37,7 @@ FORTY = ['TOTK_FPS60=1', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=40', 'TOTK_UNCAPPE
          'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=0', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=auto',
          'TOTK_ACQUIRE_SLACK=0', 'TOTK_ACQUIRE_CLOCK=0', 'TOTK_FRAME_RATE_HINT=1', 'TOTK_FRAME_RATE_HINT_HZ=120']
 FORTY_FIVE = ['TOTK_FPS60=1', 'TOTK_GPU_TIME=hardware', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=45', 'TOTK_UNCAPPED_INTERVAL=1',
-              'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=0', 'TOTK_VK_CHUNK_DRAWS=600', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=0',
+              'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=0', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=0',
               'TOTK_ACQUIRE_SLACK=0', 'TOTK_ACQUIRE_CLOCK=0', 'TOTK_FRAME_RATE_HINT=1', 'TOTK_FRAME_RATE_HINT_HZ=max']
 UNLIMITED = ['TOTK_FPS60=1', 'TOTK_UNCAPPED=1', 'TOTK_UNCAPPED_HZ=120', 'TOTK_UNCAPPED_INTERVAL=1',
              'TOTK_REALTIME=1', 'TOTK_FRAME_LAG=0', 'TOTK_FPS_AUTO=0', 'TOTK_PACE=0', 'TOTK_PRESENT_SLOTS=0',
@@ -54,13 +54,11 @@ LEGACY_PRESET_ENV = {
     'smooth': ENV_HEADER + '\n'.join(FRAMEGEN) + '\nTOTK_RENDER_RES=1152x648\n' + ENV_TAIL,
     '60fps': ENV_HEADER + 'TOTK_FPS60=1\nTOTK_GPU_TIME=hardware\nTOTK_ACQUIRE_SLACK=1\n' + ENV_TAIL,
 }
-# Balanced preset defaults to 45 fps own-clock on 8 Elite and non-Elite SD 8 Gen 1-5 chips.
-BALANCED_45_ENV = ENV_HEADER + '\n'.join(FORTY_FIVE) + '\n' + ENV_TAIL
 # Duo and Thor share the 30 fps block; display locking is a runtime default, not a menu line.
 PRESET_ENV = {
     **LEGACY_PRESET_ENV,
     'light': ENV_HEADER + '\n'.join(THIRTY) + '\nTOTK_RENDER_RES=960x540\n' + ENV_TAIL,
-    'balanced': BALANCED_45_ENV,
+    'balanced': ENV_HEADER + '\n'.join(THIRTY) + '\n' + ENV_TAIL,
 }
 
 
@@ -267,20 +265,20 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(self.run_probe('preset ' + ' '.join(f'{k}={v}' for k, v in values.items())), ['balanced'])
 
     def test_preset_env_bytes(self):
-        sd8_mid = THOR_SOCS + ('SM8650',)
         for preset, before in LEGACY_PRESET_ENV.items():
             with self.subTest(preset=preset):
-                expected_nosoc = BALANCED_45_ENV if preset == 'balanced' else before
                 actual = self.run_probe(f'envpreset {preset} en-GB')[0].replace('|', '\n')
-                self.assertEqual(actual, expected_nosoc)
+                self.assertEqual(actual, before)
                 for soc in THOR_SOCS + DUO_SOCS + (
                             'unknown', 'SM8650', 'XSM8750', 'CQ8725SA', 'XCQ7790S', 'SM77500', 'CQ7790SA', 'XQCS8550', 'SM85500'):
                     if preset == 'smooth':
                         expected = before
                     elif preset == 'light':
                         expected = PRESET_ENV['light'] if soc in THOR_SOCS + DUO_SOCS else before
-                    elif soc in sd8_mid:
-                        expected = BALANCED_45_ENV
+                    elif preset == 'balanced':
+                        expected = PRESET_ENV['balanced'] if soc in THOR_SOCS + DUO_SOCS else before
+                    elif soc in THOR_SOCS + ('SM8650',):
+                        expected = ENV_HEADER + '\n'.join(FORTY_FIVE) + '\n' + ENV_TAIL
                     elif soc in DUO_SOCS:
                         expected = ENV_HEADER + '\n'.join(THIRTY) + '\n' + ENV_TAIL
                     else:
@@ -301,11 +299,9 @@ class SettingsTests(unittest.TestCase):
         for soc in ('CQ8725S', 'SM8750', 'cq8725s', 'SM8750-AB'):
             for preset, legacy in LEGACY_PRESET_ENV.items():
                 with self.subTest(soc=soc, preset=preset):
-                    # Odin adds the GPU feed pair outside frame generation; balanced runs at 45 fps own-clock.
+                    # Odin adds the GPU feed pair outside frame generation; balanced runs at native 30 fps.
                     if preset == 'smooth':
                         before = legacy
-                    elif preset == 'balanced':
-                        before = ENV_HEADER + '\n'.join(FORTY_FIVE + GPU_FEED) + '\n' + ENV_TAIL
                     elif preset == '60fps':
                         before = legacy.replace('TOTK_GPU_TIME=hardware\n', 'TOTK_GPU_TIME=hardware\n' + '\n'.join(GPU_FEED) + '\n')
                     else:
@@ -322,7 +318,7 @@ class SettingsTests(unittest.TestCase):
                 self.assertNotIn(line, self.env(soc=soc, frame_rate='60', frame_gen='on'))
             self.assertNotIn('TOTK_FPS60_HYSTERESIS=1', self.env(soc=soc, frame_rate='45'))
             self.assertIn('TOTK_FRAME_LAG=0', self.env(soc=soc, frame_rate='45'))
-            self.assertIn('TOTK_VK_CHUNK_DRAWS=600', self.env(soc=soc, frame_rate='45'))
+            self.assertNotIn('TOTK_VK_CHUNK_DRAWS', self.env(soc=soc, frame_rate='45'))
             generated = self.run_probe(f'envsocpreset 60fps {soc} en-GB frame_gen=on')[0]
             self.assertNotIn('TOTK_FPS60_HYSTERESIS', generated)
             # Existing stores, including pre-gpu_feed preferences, gain the policy without adding a preference key.
@@ -571,7 +567,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual((low['frame_rate'], low['frame_gen']), ('40', 'off'))
 
     def test_presets_match_and_apply(self):
-        light, balanced, default_custom, smooth, sixty, custom, smooth_any_latency, screen_free, medium_light = self.run_probe(
+        light, balanced, default_balanced, smooth, sixty, custom, smooth_any_latency, screen_free, medium_light = self.run_probe(
             'preset render_res=960x540',
             'preset frame_rate=45',
             'preset',
@@ -579,10 +575,10 @@ class SettingsTests(unittest.TestCase):
             'preset frame_rate=60',
             'preset frame_rate=60 render_res=960x540',
             'preset frame_gen=on render_res=1152x648 latency=responsive',
-            'preset frame_rate=45 overlay=full console_mode=docked buttons=xbox sharpness_fsr=80',
+            'preset overlay=full console_mode=docked buttons=xbox sharpness_fsr=80',
             'preset render_res=960x540 shadows=medium')
-        self.assertEqual((light, balanced, default_custom, smooth, sixty, custom, smooth_any_latency, screen_free, medium_light),
-                         ('light', 'balanced', 'custom', 'smooth', '60fps', 'custom', 'smooth', 'balanced', 'custom'))
+        self.assertEqual((light, balanced, default_balanced, smooth, sixty, custom, smooth_any_latency, screen_free, medium_light),
+                         ('light', 'custom', 'balanced', 'smooth', '60fps', 'custom', 'smooth', 'balanced', 'custom'))
         applied = self.values(self.run_probe('apply smooth frame_rate=60 latency=responsive overlay=full sharpness_fsr=80 upscaler=fsr')[0])
         self.assertEqual({k: applied[k] for k in ('frame_rate', 'frame_gen', 'render_res', 'upscaler', 'aa', 'shadows')},
                          {'frame_rate': '30', 'frame_gen': 'on', 'render_res': '1152x648', 'upscaler': 'off', 'aa': 'fxaa', 'shadows': 'high'})
@@ -732,7 +728,7 @@ class SettingsTests(unittest.TestCase):
         picture = self.values(self.run_probe('defaults picture CQ7790S gpu_feed=on')[0])
         self.assertEqual(picture['gpu_feed'], 'on')  # only Performance resets the chip default
         gen3 = self.values(self.run_probe('defaults performance SM8650 frame_rate=60')[0])
-        self.assertEqual((gen3['frame_rate'], gen3['render_res'], gen3['gpu_feed']), ('45', 'game', 'off'))
+        self.assertEqual((gen3['frame_rate'], gen3['render_res'], gen3['gpu_feed']), ('30', 'game', 'off'))
         unknown = self.values(self.run_probe('defaults performance unknown frame_rate=60')[0])
         self.assertEqual((unknown['frame_rate'], unknown['render_res'], unknown['gpu_feed']), ('30', '960x540', 'off'))
 

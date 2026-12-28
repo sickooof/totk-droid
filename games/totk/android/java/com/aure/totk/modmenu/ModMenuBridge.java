@@ -167,6 +167,10 @@ public interface ModMenuBridge {
         return new ActionResult(false, true, "Blueprint importer unavailable");
     }
 
+    default ActionResult applyMapStamps(float[] xzPairs, int[] layers, int[] iconTypes, int mode) {
+        return new ActionResult(false, true, "Map stamp writer unavailable");
+    }
+
     ActionResult applyLocks(LocksState locks);
 
     ActionResult applyTweaks(TweaksState tweaks);
