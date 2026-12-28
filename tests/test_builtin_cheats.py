@@ -36,12 +36,45 @@ class BuiltinCheatsTest(unittest.TestCase):
         for rel in (
             "assets/builtin_cheats/1.4.3/offsets.json",
             "assets/builtin_cheats/1.4.3/items_catalog.json",
+            "assets/builtin_cheats/1.4.3/map_locations.json",
             "assets/builtin_cheats/1.4.3/README.md",
+            "assets/builtin_cheats/1.4.3/speed_vehicle.cai",
         ):
             self.assertTrue(
                 any(pat.fullmatch(rel) for pat in audit_apk.ALLOWED),
                 f"{rel} should match audit_apk.ALLOWED",
             )
+
+    def test_map_locations_json_has_expected_counts_and_coords(self):
+        data = json.loads((ASSETS_DIR / "map_locations.json").read_text(encoding="utf-8"))
+        entries = data.get("entries", [])
+        self.assertEqual(data.get("total"), len(entries))
+        self.assertEqual(len(entries), 653)
+        expected = {
+            "Temple Boss": 12,
+            "Gleeok": 14,
+            "Molduga": 4,
+            "Frox": 40,
+            "Lynel": 34,
+            "Flux Construct": 35,
+            "Hinox": 49,
+            "Stalnox": 20,
+            "Talus": 87,
+            "Master Kohga": 4,
+            "Gloom Spawn": 49,
+            "Phantom Ganon": 10,
+            "Story Boss": 8,
+            "Lightroot": 120,
+            "Shrine": 152,
+            "Tower": 15,
+        }
+        counts = {}
+        for e in entries:
+            counts[e["c"]] = counts.get(e["c"], 0) + 1
+            for axis in ("x", "y", "z"):
+                self.assertIsInstance(e[axis], int)
+            self.assertIn(e["l"], ("Depths", "Surface", "Sky", "Cave"))
+        self.assertEqual(counts, expected)
 
 
 if __name__ == "__main__":

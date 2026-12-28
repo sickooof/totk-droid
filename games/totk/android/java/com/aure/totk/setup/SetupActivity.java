@@ -933,7 +933,11 @@ public final class SetupActivity extends Activity implements SetupService.Listen
                 String autoPatchNotice = null;
                 try {
                     gate.check();
-                    autoPatchNotice = ProgressSavePatcher.applyPending(getFilesDir(), SaveManager.existingRoot(getFilesDir()));
+                    byte[] speedCai = null;
+                    try (java.io.InputStream in = getAssets().open("builtin_cheats/1.4.3/speed_vehicle.cai")) {
+                        speedCai = in.readAllBytes();
+                    } catch (IOException ignored) { }
+                    autoPatchNotice = ProgressSavePatcher.applyPending(getFilesDir(), SaveManager.existingRoot(getFilesDir()), speedCai);
                 } catch (IOException | RuntimeException patchErr) {
                     android.util.Log.w("TotkSavePatch", "Auto-patch skipped: " + patchErr.getMessage());
                 }

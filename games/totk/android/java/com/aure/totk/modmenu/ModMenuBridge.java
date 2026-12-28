@@ -163,6 +163,10 @@ public interface ModMenuBridge {
 
     ActionResult grantPack(String packKey);
 
+    default ActionResult queueBlueprint(String blueprintKey) {
+        return new ActionResult(false, true, "Blueprint importer unavailable");
+    }
+
     ActionResult applyLocks(LocksState locks);
 
     ActionResult applyTweaks(TweaksState tweaks);

@@ -1,6 +1,9 @@
 package com.aure.totk.modmenu;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -9,6 +12,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
@@ -20,18 +24,26 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.text.NumberFormat;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Translucent TotK-aesthetic in-game floating MOD menu overlay.
@@ -40,7 +52,7 @@ import java.util.concurrent.Executors;
  */
 public final class ModMenuOverlay {
 
-    private enum TopTab { RUPEES, ITEMS, PLAYER }
+    private enum TopTab { RUPEES, ITEMS, PLAYER, MAP }
 
     // Translucent TotK olive-charcoal glass palette matching the target aesthetic.
     private static final int COL_SCRIM = 0x44000000;
@@ -71,8 +83,8 @@ public final class ModMenuOverlay {
     private boolean closed;
 
     private TopTab currentTab = TopTab.RUPEES;
-    private final LinearLayout[] topTabViews = new LinearLayout[3];
-    private final View[] topTabPips = new View[3];
+    private final LinearLayout[] topTabViews = new LinearLayout[TopTab.values().length];
+    private final View[] topTabPips = new View[TopTab.values().length];
     private FrameLayout contentHost;
 
     private View statusDot;
@@ -108,6 +120,59 @@ public final class ModMenuOverlay {
     private int playerFocusIdx = 0;
     private View playerDmgCard;
     private View playerSpeedCard;
+
+    // Map / Bosses tab state
+    private static final String MAP_LOCATIONS_ASSET = "builtin_cheats/1.4.3/map_locations.json";
+    private static final String[] MAP_LAYERS = {"All", "Depths", "Surface", "Sky", "Cave"};
+    private static final String[] MAP_CAT_LABELS = {
+            "Bosses", "Temple", "Gleeok", "Molduga", "Frox", "Lynel", "Construct",
+            "Hinox", "Stalnox", "Talus", "Kohga", "Gloom", "Phantom", "Story",
+            "Lightroots", "Shrines", "Towers"
+    };
+    private static final String[] MAP_CAT_KEYS = {
+            "BOSSES", "Temple Boss", "Gleeok", "Molduga", "Frox", "Lynel", "Flux Construct",
+            "Hinox", "Stalnox", "Talus", "Master Kohga", "Gloom Spawn", "Phantom Ganon", "Story Boss",
+            "Lightroot", "Shrine", "Tower"
+    };
+
+    private static final class MapEntry {
+        final String cat;
+        final String name;
+        final String layer;
+        final int x, y, z;
+        final String nearest;
+        final int dist;
+        final String note;
+
+        MapEntry(String cat, String name, String layer, int x, int y, int z, String nearest, int dist, String note) {
+            this.cat = cat;
+            this.name = name;
+            this.layer = layer;
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.nearest = nearest;
+            this.dist = dist;
+            this.note = note;
+        }
+
+        boolean isLandmark() {
+            return "Lightroot".equals(cat) || "Shrine".equals(cat) || "Tower".equals(cat);
+        }
+    }
+
+    private volatile List<MapEntry> allMapEntries;
+    private boolean mapLoading;
+    private final List<MapEntry> filteredMapEntries = new ArrayList<>();
+    private int mapLayerIdx = 0;
+    private int mapCatIdx = 0;
+    private int mapFocusIdx = 0;
+    private final TextView[] mapLayerBtns = new TextView[MAP_LAYERS.length];
+    private final TextView[] mapCatBtns = new TextView[MAP_CAT_KEYS.length];
+    private TextView mapCountLabel;
+    private ListView mapListView;
+    private BaseAdapter mapAdapter;
+    private HorizontalScrollView mapCatScroll;
 
     private final Runnable autoRefreshTask = new Runnable() {
         @Override public void run() {
@@ -331,25 +396,25 @@ public final class ModMenuOverlay {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.START | Gravity.CENTER_VERTICAL));
 
-        // Center: 3 properly sized horizontal icon + label tabs with diamond pip below active tab
+        // Center: 4 properly sized horizontal icon + label tabs with diamond pip below active tab
         LinearLayout tabsRow = new LinearLayout(activity);
         tabsRow.setOrientation(LinearLayout.HORIZONTAL);
         tabsRow.setGravity(Gravity.CENTER);
         TopTab[] tabs = TopTab.values();
-        String[] labels = {"Rupees", "Items", "Player"};
-        int[] iconKinds = {0, 1, 2};
+        String[] labels = {"Rupees", "Items", "Player", "Map"};
+        int[] iconKinds = {0, 1, 2, 3};
         for (int i = 0; i < tabs.length; i++) {
             final TopTab t = tabs[i];
             LinearLayout holder = new LinearLayout(activity);
             holder.setOrientation(LinearLayout.VERTICAL);
             holder.setGravity(Gravity.CENTER_HORIZONTAL);
-            LinearLayout.LayoutParams hlp = marginLp(px(5), 0, px(5), 0);
+            LinearLayout.LayoutParams hlp = marginLp(px(3), 0, px(3), 0);
 
             LinearLayout btn = new LinearLayout(activity);
             btn.setOrientation(LinearLayout.HORIZONTAL);
             btn.setGravity(Gravity.CENTER);
-            btn.setMinimumWidth(px(88));
-            btn.setPadding(px(14), px(6), px(14), px(6));
+            btn.setMinimumWidth(px(74));
+            btn.setPadding(px(10), px(6), px(10), px(6));
             btn.setClickable(true);
             btn.setFocusable(false);
 
@@ -463,7 +528,7 @@ public final class ModMenuOverlay {
     }
 
     private void renderActiveTab() {
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < TopTab.values().length; i++) {
             boolean active = (currentTab.ordinal() == i);
             topTabViews[i].setBackground(active
                     ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.1f, 6, 6, 6, 6)
@@ -482,10 +547,15 @@ public final class ModMenuOverlay {
             renderItemsGrid();
             renderItemDetail();
             showBanner("Select an item and tap Add", false);
-        } else {
+        } else if (currentTab == TopTab.PLAYER) {
             contentHost.addView(buildPlayerView(), new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             showBanner("Locks stay on after you close the menu, until you turn them off or the game closes.", false);
+        } else {
+            contentHost.addView(buildMapView(), new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            ensureMapLoaded();
+            showBanner("Tap any row to copy Purah Pad (X, Y, Z) \u00b7 ZL/ZR Category \u00b7 X Layer", false);
         }
     }
 
@@ -1159,10 +1229,17 @@ public final class ModMenuOverlay {
 
         View pVehicle = makeActionRow(
                 "Speed Vehicle Parts Kit (11 parts)",
-                "Grants Fan, Steering Stick, Rocket, Small/Big Wheels, Wing, Sled, Batteries, Spring & Stabilizer (x970). No verified 1.4.3 vehicle speed offset exists.",
+                "Grants Fan, Steering Stick, Rocket, Small/Big Wheels, Wing, Sled, Batteries, Spring & Stabilizer (x970).",
                 "Fill",
                 () -> bridge.grantPack("vehicle_kit"));
         playerRows.add(pVehicle); body.addView(pVehicle);
+
+        View pBlueprint = makeActionRow(
+                "Import 11-Fan Speed Flyer Blueprint",
+                "Adds the HyruleWorks 19-part Shrine Rail + 11-Fan flyer (57 Zonaite) to your Autobuild history on next launch. Requires Autobuild unlocked in-game.",
+                "Queue",
+                () -> bridge.queueBlueprint("speed_blueprint"));
+        playerRows.add(pBlueprint); body.addView(pBlueprint);
 
         View pKeys = makeActionRow(
                 "Grant 3 Key Items Only",
@@ -1234,6 +1311,348 @@ public final class ModMenuOverlay {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Tab 4: Map (All Bosses, Gloom Spawn, Lightroots, Shrines & Towers)
+    // -------------------------------------------------------------------------
+
+    private View buildMapView() {
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+
+        // Row 1: Layer filter pills + entry counter
+        LinearLayout layerRow = new LinearLayout(activity);
+        layerRow.setOrientation(LinearLayout.HORIZONTAL);
+        layerRow.setGravity(Gravity.CENTER_VERTICAL);
+        layerRow.setPadding(0, 0, 0, px(5));
+
+        for (int i = 0; i < MAP_LAYERS.length; i++) {
+            final int idx = i;
+            TextView pill = new TextView(activity);
+            pill.setText(MAP_LAYERS[i]);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            pill.setTypeface(Typeface.DEFAULT_BOLD);
+            pill.setPadding(px(10), px(4), px(10), px(4));
+            pill.setClickable(true);
+            pill.setOnClickListener(v -> {
+                mapLayerIdx = idx;
+                mapFocusIdx = 0;
+                styleMapPills();
+                applyMapFilters();
+            });
+            mapLayerBtns[i] = pill;
+            layerRow.addView(pill, marginLp(0, 0, px(5), 0));
+        }
+
+        View spacer = new View(activity);
+        layerRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        mapCountLabel = new TextView(activity);
+        mapCountLabel.setTextColor(COL_GOLD);
+        mapCountLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        mapCountLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        mapCountLabel.setText("Loading\u2026");
+        layerRow.addView(mapCountLabel);
+        root.addView(layerRow);
+
+        // Row 2: Horizontally scrollable category pills
+        mapCatScroll = new HorizontalScrollView(activity);
+        mapCatScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout catRow = new LinearLayout(activity);
+        catRow.setOrientation(LinearLayout.HORIZONTAL);
+        catRow.setGravity(Gravity.CENTER_VERTICAL);
+        for (int i = 0; i < MAP_CAT_KEYS.length; i++) {
+            final int idx = i;
+            TextView pill = new TextView(activity);
+            pill.setText(MAP_CAT_LABELS[i]);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            pill.setTypeface(Typeface.DEFAULT_BOLD);
+            pill.setPadding(px(9), px(4), px(9), px(4));
+            pill.setSingleLine(true);
+            pill.setClickable(true);
+            pill.setOnClickListener(v -> {
+                mapCatIdx = idx;
+                mapFocusIdx = 0;
+                styleMapPills();
+                applyMapFilters();
+            });
+            mapCatBtns[i] = pill;
+            catRow.addView(pill, marginLp(0, 0, px(4), 0));
+        }
+        mapCatScroll.addView(catRow);
+        LinearLayout.LayoutParams catLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        catLp.bottomMargin = px(6);
+        root.addView(mapCatScroll, catLp);
+
+        // Recycled ListView for smooth 60fps scrolling across 653 entries
+        mapListView = new ListView(activity);
+        mapListView.setDivider(new ColorDrawable(0x229EB36B));
+        mapListView.setDividerHeight(Math.max(1, px(0.6f)));
+        mapListView.setSelector(new ColorDrawable(0x00000000));
+        mapListView.setCacheColorHint(0x00000000);
+        mapListView.setFastScrollEnabled(true);
+        mapAdapter = new BaseAdapter() {
+            @Override public int getCount() { return filteredMapEntries.size(); }
+            @Override public Object getItem(int pos) { return filteredMapEntries.get(pos); }
+            @Override public long getItemId(int pos) { return pos; }
+
+            @Override public View getView(int pos, View convertView, ViewGroup parent) {
+                MapRowHolder h;
+                if (convertView == null) {
+                    LinearLayout row = new LinearLayout(activity);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(px(9), px(6), px(9), px(6));
+
+                    View dot = new View(activity);
+                    LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(px(7), px(7));
+                    dotLp.rightMargin = px(9);
+                    row.addView(dot, dotLp);
+
+                    LinearLayout left = new LinearLayout(activity);
+                    left.setOrientation(LinearLayout.VERTICAL);
+                    TextView name = new TextView(activity);
+                    name.setTextColor(COL_TEXT);
+                    name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                    name.setTypeface(Typeface.DEFAULT_BOLD);
+                    name.setSingleLine(true);
+                    name.setEllipsize(TextUtils.TruncateAt.END);
+                    TextView sub = new TextView(activity);
+                    sub.setTextColor(COL_MUTED);
+                    sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+                    sub.setSingleLine(true);
+                    sub.setEllipsize(TextUtils.TruncateAt.END);
+                    left.addView(name);
+                    left.addView(sub);
+                    row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                    LinearLayout right = new LinearLayout(activity);
+                    right.setOrientation(LinearLayout.VERTICAL);
+                    right.setGravity(Gravity.END);
+                    TextView coords = new TextView(activity);
+                    coords.setTextColor(COL_GOLD);
+                    coords.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                    coords.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                    coords.setSingleLine(true);
+                    TextView layerBadge = new TextView(activity);
+                    layerBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.8f);
+                    layerBadge.setTypeface(Typeface.DEFAULT_BOLD);
+                    layerBadge.setPadding(px(5), px(1), px(5), px(1));
+                    right.addView(coords);
+                    right.addView(layerBadge, marginLp(0, px(2), 0, 0));
+                    row.addView(right, marginLp(px(8), 0, 0, 0));
+
+                    h = new MapRowHolder(row, dot, name, sub, coords, layerBadge);
+                    row.setTag(h);
+                    convertView = row;
+                } else {
+                    h = (MapRowHolder) convertView.getTag();
+                }
+
+                MapEntry e = filteredMapEntries.get(pos);
+                int accent = mapAccentColor(e.cat);
+                h.dot.setBackground(roundRect(accent, 0, 0, 4, 4, 4, 4));
+                h.name.setText(e.name);
+
+                StringBuilder sb = new StringBuilder();
+                if (!e.nearest.isEmpty()) {
+                    sb.append(e.nearest);
+                    if (e.dist > 0) sb.append(" \u00b7 ").append(e.dist).append("m");
+                }
+                if (!e.note.isEmpty()) {
+                    if (sb.length() > 0) sb.append(" \u00b7 ");
+                    sb.append(e.note);
+                }
+                if (sb.length() == 0) sb.append(e.cat);
+                h.sub.setText(sb.toString());
+
+                h.coords.setText(String.format(Locale.US, "%d, %d, %d", e.x, e.y, e.z));
+                h.layerBadge.setText(e.layer);
+                int lCol = mapLayerColor(e.layer);
+                h.layerBadge.setTextColor(lCol);
+                h.layerBadge.setBackground(roundRect((lCol & 0x00FFFFFF) | 0x26000000,
+                        (lCol & 0x00FFFFFF) | 0x77000000, 0.7f, 4, 4, 4, 4));
+
+                boolean foc = (pos == mapFocusIdx);
+                convertView.setBackground(roundRect(
+                        foc ? COL_CARD_ACTIVE : (pos % 2 == 0 ? 0x28101712 : 0x160C120E),
+                        foc ? COL_BORDER_GLOW : 0x00000000,
+                        foc ? 1.2f : 0f, 5, 5, 5, 5));
+                return convertView;
+            }
+        };
+        mapListView.setAdapter(mapAdapter);
+        mapListView.setOnItemClickListener((parent, view, pos, id) -> {
+            mapFocusIdx = pos;
+            mapAdapter.notifyDataSetChanged();
+            copyMapEntry(filteredMapEntries.get(pos));
+        });
+
+        root.addView(mapListView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        styleMapPills();
+        if (allMapEntries != null) {
+            applyMapFilters();
+        }
+        return root;
+    }
+
+    private static final class MapRowHolder {
+        final View root, dot;
+        final TextView name, sub, coords, layerBadge;
+        MapRowHolder(View root, View dot, TextView name, TextView sub, TextView coords, TextView layerBadge) {
+            this.root = root;
+            this.dot = dot;
+            this.name = name;
+            this.sub = sub;
+            this.coords = coords;
+            this.layerBadge = layerBadge;
+        }
+    }
+
+    private void ensureMapLoaded() {
+        if (allMapEntries != null || mapLoading) return;
+        mapLoading = true;
+        worker.execute(() -> {
+            List<MapEntry> loaded = new ArrayList<>();
+            try (InputStream in = activity.getAssets().open(MAP_LOCATIONS_ASSET)) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                JSONObject root = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+                JSONArray arr = root.getJSONArray("entries");
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.getJSONObject(i);
+                    loaded.add(new MapEntry(
+                            o.optString("c", ""),
+                            o.optString("n", ""),
+                            o.optString("l", ""),
+                            o.optInt("x", 0),
+                            o.optInt("y", 0),
+                            o.optInt("z", 0),
+                            o.optString("nr", ""),
+                            o.optInt("d", 0),
+                            o.optString("nt", "")
+                    ));
+                }
+            } catch (Exception ex) {
+                main.post(() -> {
+                    mapLoading = false;
+                    if (mapCountLabel != null) mapCountLabel.setText("Error loading map data");
+                    showBanner("Failed to load map_locations.json: " + ex.getMessage(), true);
+                });
+                return;
+            }
+            allMapEntries = loaded;
+            main.post(() -> {
+                mapLoading = false;
+                if (open && currentTab == TopTab.MAP) {
+                    applyMapFilters();
+                }
+            });
+        });
+    }
+
+    private void styleMapPills() {
+        for (int i = 0; i < mapLayerBtns.length; i++) {
+            TextView tv = mapLayerBtns[i];
+            if (tv == null) continue;
+            boolean on = (i == mapLayerIdx);
+            tv.setTextColor(on ? COL_TEXT : COL_MUTED);
+            tv.setBackground(on
+                    ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.1f, 6, 6, 6, 6)
+                    : roundRect(0x440D130F, COL_BORDER_DIM, 0.7f, 6, 6, 6, 6));
+        }
+        for (int i = 0; i < mapCatBtns.length; i++) {
+            TextView tv = mapCatBtns[i];
+            if (tv == null) continue;
+            boolean on = (i == mapCatIdx);
+            tv.setTextColor(on ? COL_TEXT : COL_MUTED);
+            tv.setBackground(on
+                    ? roundRect(COL_CARD_ACTIVE, COL_BORDER_GLOW, 1.1f, 6, 6, 6, 6)
+                    : roundRect(0x330D130F, COL_BORDER_DIM, 0.6f, 6, 6, 6, 6));
+        }
+        if (mapCatScroll != null && mapCatBtns[mapCatIdx] != null) {
+            final View target = mapCatBtns[mapCatIdx];
+            mapCatScroll.post(() -> {
+                int x = target.getLeft() - px(24);
+                mapCatScroll.smoothScrollTo(Math.max(0, x), 0);
+            });
+        }
+    }
+
+    private void applyMapFilters() {
+        if (allMapEntries == null) return;
+        String layerFilter = MAP_LAYERS[mapLayerIdx];
+        String catKey = MAP_CAT_KEYS[mapCatIdx];
+        filteredMapEntries.clear();
+        for (MapEntry e : allMapEntries) {
+            if (!"All".equals(layerFilter) && !layerFilter.equals(e.layer)) continue;
+            if ("BOSSES".equals(catKey)) {
+                if (e.isLandmark()) continue;
+            } else if (!catKey.equals(e.cat)) {
+                continue;
+            }
+            filteredMapEntries.add(e);
+        }
+        if (mapFocusIdx >= filteredMapEntries.size()) {
+            mapFocusIdx = Math.max(0, filteredMapEntries.size() - 1);
+        }
+        if (mapCountLabel != null) {
+            mapCountLabel.setText(filteredMapEntries.size() + " entries");
+        }
+        if (mapAdapter != null) mapAdapter.notifyDataSetChanged();
+        if (mapListView != null && !filteredMapEntries.isEmpty()) {
+            mapListView.setSelection(0);
+        }
+    }
+
+    private void copyMapEntry(MapEntry e) {
+        if (e == null) return;
+        String text = String.format(Locale.US, "%s (%s): %d, %d, %d", e.name, e.layer, e.x, e.y, e.z);
+        try {
+            ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("TotK Coords", text));
+        } catch (RuntimeException ignored) {
+        }
+        String near = !e.nearest.isEmpty() ? " \u00b7 Near " + e.nearest + (e.dist > 0 ? " (" + e.dist + "m)" : "") : "";
+        showBanner("Copied " + text + near, false);
+    }
+
+    private static int mapAccentColor(String cat) {
+        switch (cat) {
+            case "Temple Boss": return 0xFFFF8F5A;
+            case "Gleeok": return 0xFFFF5E5E;
+            case "Molduga": return 0xFFE8BE68;
+            case "Frox": return 0xFF9C7DFF;
+            case "Lynel": return 0xFFFF6BA3;
+            case "Flux Construct": return 0xFF56E2C0;
+            case "Hinox": return 0xFF7AD4FF;
+            case "Stalnox": return 0xFFC5D1E0;
+            case "Talus": return 0xFFB5C48B;
+            case "Master Kohga": return 0xFFFF4D4D;
+            case "Gloom Spawn": return 0xFFD9386A;
+            case "Phantom Ganon": return 0xFFFF4060;
+            case "Story Boss": return 0xFFFFD166;
+            case "Lightroot": return 0xFF56F0FF;
+            case "Shrine": return 0xFF7CFF9B;
+            case "Tower": return 0xFFFFE57F;
+            default: return COL_GOLD;
+        }
+    }
+
+    private static int mapLayerColor(String layer) {
+        switch (layer) {
+            case "Depths": return 0xFFD88CFF;
+            case "Sky": return 0xFF7AD4FF;
+            case "Cave": return 0xFFFFB454;
+            case "Surface":
+            default: return 0xFF8BE08B;
+        }
+    }
+
     /** Gamepad navigation dispatched from frontend_android.c while Mod menu is open.
      *  1=UP 2=DOWN 3=LEFT 4=RIGHT 5=A 6=B/START 7=LB 8=RB 9=ZL 10=ZR 11=X */
     public void onControllerAction(int action) {
@@ -1286,7 +1705,7 @@ public final class ModMenuOverlay {
                 renderItemsGrid();
                 renderItemDetail();
             }
-        } else {
+        } else if (currentTab == TopTab.PLAYER) {
             if (playerRows.isEmpty()) return;
             if (action == 1) { playerFocusIdx = Math.max(0, playerFocusIdx - 1); stylePlayerFocus(); }
             else if (action == 2) { playerFocusIdx = Math.min(playerRows.size() - 1, playerFocusIdx + 1); stylePlayerFocus(); }
@@ -1308,6 +1727,32 @@ public final class ModMenuOverlay {
                 }
             } else if (action == 5) {
                 playerRows.get(playerFocusIdx).performClick();
+            }
+        } else {
+            if (action == 9 || action == 10) {
+                int n = MAP_CAT_KEYS.length;
+                mapCatIdx = (mapCatIdx + (action == 10 ? 1 : n - 1)) % n;
+                mapFocusIdx = 0;
+                styleMapPills();
+                applyMapFilters();
+            } else if (action == 11) {
+                mapLayerIdx = (mapLayerIdx + 1) % MAP_LAYERS.length;
+                mapFocusIdx = 0;
+                styleMapPills();
+                applyMapFilters();
+            } else if (!filteredMapEntries.isEmpty()) {
+                if (action == 1) mapFocusIdx = Math.max(0, mapFocusIdx - 1);
+                else if (action == 2) mapFocusIdx = Math.min(filteredMapEntries.size() - 1, mapFocusIdx + 1);
+                else if (action == 3) mapFocusIdx = Math.max(0, mapFocusIdx - 10);
+                else if (action == 4) mapFocusIdx = Math.min(filteredMapEntries.size() - 1, mapFocusIdx + 10);
+                else if (action == 5) {
+                    copyMapEntry(filteredMapEntries.get(mapFocusIdx));
+                    return;
+                } else {
+                    return;
+                }
+                if (mapAdapter != null) mapAdapter.notifyDataSetChanged();
+                if (mapListView != null) mapListView.smoothScrollToPosition(mapFocusIdx);
             }
         }
     }
@@ -1658,7 +2103,7 @@ public final class ModMenuOverlay {
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
-    /** Small vector icons for the 3 top tabs (Rupee, Bag/Items, Heart/Player). */
+    /** Small vector icons for the 4 top tabs (Rupee, Bag/Items, Heart/Player, Pin/Map). */
     private static final class TabIconDrawable extends Drawable {
         private final int kind;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1691,10 +2136,16 @@ public final class ModMenuOverlay {
                 path.lineTo(cx - r * 0.25f, cy - r * 0.88f);
                 path.lineTo(cx + r * 0.25f, cy - r * 0.88f);
                 path.lineTo(cx + r * 0.35f, cy - r * 0.45f);
-            } else {
+            } else if (kind == 2) {
                 path.moveTo(cx, cy + r * 0.85f);
                 path.cubicTo(cx - r * 1.15f, cy + r * 0.05f, cx - r * 0.95f, cy - r * 0.95f, cx, cy - r * 0.32f);
                 path.cubicTo(cx + r * 0.95f, cy - r * 0.95f, cx + r * 1.15f, cy + r * 0.05f, cx, cy + r * 0.85f);
+            } else {
+                path.addCircle(cx, cy - r * 0.22f, r * 0.56f, Path.Direction.CW);
+                path.moveTo(cx - r * 0.46f, cy + r * 0.14f);
+                path.lineTo(cx, cy + r * 0.94f);
+                path.lineTo(cx + r * 0.46f, cy + r * 0.14f);
+                c.drawCircle(cx, cy - r * 0.22f, r * 0.17f, p);
             }
             c.drawPath(path, p);
         }

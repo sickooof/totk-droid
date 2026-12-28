@@ -25,6 +25,15 @@ final class ProgressSavePatcher {
     static final int TABLE_START = 0x28;
     static final int MAX_RUPEES = 999999;
     static final int STR_ELEM_LEN = 64;
+    static final int CAI_BLOB_SIZE = 6688;
+    static final int CAI_WITH_CAM_SIZE = 6712;
+    static final int DRAFT_COUNT = 30;
+    static final int MAX_FAVORITES = 8;
+    static final int HASH_CAI = 0xa56722b6;
+    static final int HASH_IDX = 0xd27f8651;
+    static final int HASH_FAV = 0x67f4b46b;
+    static final int HASH_CPOS = 0xc5bf2815;
+    static final int HASH_CAT = 0xef74dca7;
     static final String BACKUP_NAME = "progress.sav.bak";
     static final String PENDING_FILE = "pending_save_patch.txt";
 
@@ -37,9 +46,12 @@ final class ProgressSavePatcher {
         boolean maxRupees;
         int minRupees;
         boolean map;
+        boolean speedBlueprint;
+        byte[] blueprint;
 
         boolean any() {
-            return armor || materials || zonai || vehicleKit || keyItems || maxRupees || minRupees > 0 || map;
+            return armor || materials || zonai || vehicleKit || keyItems || maxRupees || minRupees > 0
+                    || map || speedBlueprint || blueprint != null;
         }
     }
 
@@ -64,6 +76,7 @@ final class ProgressSavePatcher {
         final int keyAdded, keyRaised;
         final boolean rupeesSet;
         final int shrinesOpened, rootsOpened, boolsSet;
+        final boolean blueprintAdded;
         final int partition;
         final boolean backupCreated;
 
@@ -71,13 +84,22 @@ final class ProgressSavePatcher {
                int zonaiAdded, int zonaiRaised, int keyAdded, int keyRaised, boolean rupeesSet,
                int shrinesOpened, int rootsOpened, int boolsSet,
                int partition, boolean backupCreated) {
+            this(armorAdded, armorOwned, materialsAdded, materialsRaised, zonaiAdded, zonaiRaised,
+                    keyAdded, keyRaised, rupeesSet, shrinesOpened, rootsOpened, boolsSet, false,
+                    partition, backupCreated);
+        }
+
+        Result(int armorAdded, int armorOwned, int materialsAdded, int materialsRaised,
+               int zonaiAdded, int zonaiRaised, int keyAdded, int keyRaised, boolean rupeesSet,
+               int shrinesOpened, int rootsOpened, int boolsSet, boolean blueprintAdded,
+               int partition, boolean backupCreated) {
             this.armorAdded = armorAdded; this.armorOwned = armorOwned;
             this.materialsAdded = materialsAdded; this.materialsRaised = materialsRaised;
             this.zonaiAdded = zonaiAdded; this.zonaiRaised = zonaiRaised;
             this.keyAdded = keyAdded; this.keyRaised = keyRaised;
             this.rupeesSet = rupeesSet;
             this.shrinesOpened = shrinesOpened; this.rootsOpened = rootsOpened;
-            this.boolsSet = boolsSet;
+            this.boolsSet = boolsSet; this.blueprintAdded = blueprintAdded;
             this.partition = partition; this.backupCreated = backupCreated;
         }
 
@@ -91,6 +113,7 @@ final class ProgressSavePatcher {
             if (shrinesOpened > 0 || rootsOpened > 0 || boolsSet > 0) {
                 parts.add("Map +" + shrinesOpened + "S/+" + rootsOpened + "L/+" + boolsSet + "F");
             }
+            if (blueprintAdded) parts.add("Autobuild blueprint added");
             if (parts.isEmpty()) parts.add("Already up to date");
             return String.join(" · ", parts) + (backupCreated ? " (backup saved)" : "");
         }
@@ -355,9 +378,201 @@ final class ProgressSavePatcher {
             }
         }
 
+        boolean blueprintAdded = false;
+        if (opts.blueprint != null) {
+            blueprintAdded = patchBlueprint(buf, opts.blueprint);
+        }
+
         return new Result(armorAdded, armorOwned, matAdded, matRaised, zonaiAdded, zonaiRaised,
-                keyAdded, keyRaised, rupeesSet, shrinesOpened, rootsOpened, boolsSet,
+                keyAdded, keyRaised, rupeesSet, shrinesOpened, rootsOpened, boolsSet, blueprintAdded,
                 activePart, false);
+    }
+
+    private static boolean isInlineSection(int secId) {
+        return secId == 0 || secId == 2 || secId == 4 || secId == 6 || secId == 20;
+    }
+
+    static boolean validateCai(byte[] cai) {
+        if (cai == null || (cai.length != CAI_BLOB_SIZE && cai.length != CAI_WITH_CAM_SIZE)) return false;
+        if (cai[0] != 'C' || cai[1] != 'm' || cai[2] != 'b' || cai[3] != 'A' || cai[4] != 'c' || cai[5] != 't') {
+            return false;
+        }
+        int ver = cai[8] & 0xff;
+        int cnt = cai[9] & 0xff;
+        int cntM1 = cai[10] & 0xff;
+        if (ver != 2 || cnt < 1 || cnt > 21 || cntM1 != cnt - 1) return false;
+        for (int i = 0; i < cnt; i++) {
+            int off = 0x0c + i * 280;
+            for (int f = 0; f < 38; f++) {
+                float val = Float.intBitsToFloat(readI32(cai, off + f * 4));
+                if (!Float.isFinite(val)) return false;
+            }
+            int nameOff = off + 152;
+            int nul = -1;
+            for (int j = 0; j < 128; j++) {
+                int c = cai[nameOff + j] & 0xff;
+                if (c == 0) { nul = j; break; }
+                if (c < 0x20 || c > 0x7e) return false;
+            }
+            if (nul <= 0) return false;
+        }
+        for (int f = 0; f < 6; f++) {
+            if (!Float.isFinite(Float.intBitsToFloat(readI32(cai, 0x1800 + f * 4)))) return false;
+        }
+        if (cai.length == CAI_WITH_CAM_SIZE) {
+            for (int f = 0; f < 6; f++) {
+                if (!Float.isFinite(Float.intBitsToFloat(readI32(cai, CAI_BLOB_SIZE + f * 4)))) return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean patchBlueprint(byte[] buf, byte[] cai) throws IOException {
+        if (!validateCai(cai)) throw new IOException("invalid .cai Autobuild blueprint");
+        int tableEnd = readI32(buf, 8);
+        if (tableEnd <= TABLE_START || tableEnd > buf.length || ((tableEnd - TABLE_START) & 7) != 0) {
+            throw new IOException("invalid progress.sav hash table bounds");
+        }
+        int sec = 0;
+        int caiOff = -1, idxOff = -1, favOff = -1, cposOff = -1, catOff = -1;
+        int caiSec = -1, idxSec = -1, favSec = -1, cposSec = -1, catSec = -1;
+        for (int off = TABLE_START; off < tableEnd; off += 8) {
+            int h = readI32(buf, off);
+            int v = readI32(buf, off + 4);
+            if (h == 0) { sec = v; continue; }
+            if (h == HASH_CAI) { caiOff = v; caiSec = sec; }
+            else if (h == HASH_IDX) { idxOff = v; idxSec = sec; }
+            else if (h == HASH_FAV) { favOff = v; favSec = sec; }
+            else if (h == HASH_CPOS) { cposOff = v; cposSec = sec; }
+            else if (h == HASH_CAT) { catOff = v; catSec = sec; }
+        }
+        if (caiOff < tableEnd || idxOff < tableEnd || favOff < tableEnd || cposOff < tableEnd || catOff < tableEnd) {
+            throw new IOException("missing AutoBuilder.Draft.Content arrays in progress.sav");
+        }
+        if (caiSec != 19 || idxSec != 3 || favSec != 1 || cposSec != 11 || catSec != 11) {
+            throw new IOException("unexpected AutoBuilder section layout in progress.sav");
+        }
+        if (readI32(buf, caiOff) != DRAFT_COUNT || readI32(buf, idxOff) != DRAFT_COUNT
+                || readI32(buf, favOff) != DRAFT_COUNT || readI32(buf, cposOff) != DRAFT_COUNT
+                || readI32(buf, catOff) != DRAFT_COUNT) {
+            throw new IOException("unexpected AutoBuilder array count (expected 30)");
+        }
+
+        int[] szOff = new int[DRAFT_COUNT];
+        int[] sz = new int[DRAFT_COUNT];
+        int[] dataOff = new int[DRAFT_COUNT];
+        int p = caiOff + 4;
+        for (int i = 0; i < DRAFT_COUNT; i++) {
+            if (p + 4 > buf.length) throw new IOException("truncated CombinedActorInfo entry " + i);
+            int len = readI32(buf, p);
+            if (len < 0 || (long) p + 4L + len > buf.length) {
+                throw new IOException("invalid CombinedActorInfo entry size " + len);
+            }
+            szOff[i] = p;
+            sz[i] = len;
+            dataOff[i] = p + 4;
+            if (len == CAI_BLOB_SIZE) {
+                boolean same = true;
+                for (int b = 0; b < CAI_BLOB_SIZE; b++) {
+                    if (buf[p + 4 + b] != cai[b]) { same = false; break; }
+                }
+                if (same) return false;
+            }
+            p += 4 + len;
+        }
+        int oldEnd = p;
+
+        int[] idx = new int[DRAFT_COUNT];
+        for (int i = 0; i < DRAFT_COUNT; i++) idx[i] = readI32(buf, idxOff + 4 + i * 4);
+        int favBits = readI32(buf, favOff + 4);
+
+        int slot = -1;
+        for (int i = 0; i < DRAFT_COUNT; i++) {
+            if (sz[i] == 0) { slot = i; break; }
+        }
+        if (slot < 0) {
+            int oldestAge = -1;
+            for (int i = 0; i < DRAFT_COUNT; i++) {
+                if (((favBits >>> i) & 1) != 0) continue;
+                if (idx[i] > oldestAge) { oldestAge = idx[i]; slot = i; }
+            }
+        }
+        if (slot < 0) throw new IOException("no free or non-favorite Autobuild slot");
+
+        int delta = CAI_BLOB_SIZE - sz[slot];
+        int tailStart = dataOff[slot] + sz[slot];
+        if (delta > 0) {
+            if ((long) oldEnd + delta > buf.length) throw new IOException("insufficient progress.sav space for blueprint");
+            for (int i = buf.length - delta; i < buf.length; i++) {
+                if (buf[i] != 0) throw new IOException("progress.sav tail is not empty; refusing to shift");
+            }
+            System.arraycopy(buf, tailStart, buf, tailStart + delta, buf.length - tailStart - delta);
+        } else if (delta < 0) {
+            System.arraycopy(buf, tailStart, buf, tailStart + delta, buf.length - tailStart);
+            Arrays.fill(buf, buf.length + delta, buf.length, (byte) 0);
+        }
+        if (delta != 0) {
+            sec = 0;
+            for (int off = TABLE_START; off < tableEnd; off += 8) {
+                int h = readI32(buf, off);
+                int v = readI32(buf, off + 4);
+                if (h == 0) { sec = v; continue; }
+                if (isInlineSection(sec)) continue;
+                long uv = Integer.toUnsignedLong(v);
+                if (uv >= oldEnd && uv < buf.length) {
+                    int nv = (int) (uv + delta);
+                    writeI32(buf, off + 4, nv);
+                    if (h == HASH_IDX) idxOff = nv;
+                    else if (h == HASH_FAV) favOff = nv;
+                    else if (h == HASH_CPOS) cposOff = nv;
+                    else if (h == HASH_CAT) catOff = nv;
+                }
+            }
+        }
+
+        writeI32(buf, szOff[slot], CAI_BLOB_SIZE);
+        System.arraycopy(cai, 0, buf, dataOff[slot], CAI_BLOB_SIZE);
+
+        int oldAge = idx[slot];
+        for (int i = 0; i < DRAFT_COUNT; i++) {
+            if (i == slot || idx[i] < 0) continue;
+            if (oldAge < 0) {
+                if (idx[i] < DRAFT_COUNT - 1) idx[i]++;
+            } else if (idx[i] < oldAge) {
+                idx[i]++;
+            }
+        }
+        idx[slot] = 0;
+        for (int i = 0; i < DRAFT_COUNT; i++) writeI32(buf, idxOff + 4 + i * 4, idx[i]);
+
+        if (Integer.bitCount(favBits) < MAX_FAVORITES) {
+            favBits |= (1 << slot);
+            writeI32(buf, favOff + 4, favBits);
+        }
+        if (cai.length == CAI_WITH_CAM_SIZE) {
+            System.arraycopy(cai, CAI_BLOB_SIZE, buf, cposOff + 4 + slot * 12, 12);
+            System.arraycopy(cai, CAI_BLOB_SIZE + 12, buf, catOff + 4 + slot * 12, 12);
+        }
+        return true;
+    }
+
+    private static void clearDraftIcons(File saveRoot) {
+        if (saveRoot == null) return;
+        File saveBase = saveRoot.getParentFile();
+        File profileDir = saveBase == null ? null : saveBase.getParentFile();
+        if (profileDir == null) return;
+        File cacheDir = new File(profileDir, "cache");
+        File[] children = cacheDir.listFiles();
+        if (children == null) return;
+        for (File sub : children) {
+            File iconDir = new File(sub, "icon");
+            File[] icons = iconDir.listFiles();
+            if (icons == null) continue;
+            for (File icon : icons) {
+                String n = icon.getName();
+                if (n.startsWith("Draft_") && n.endsWith(".png")) icon.delete();
+            }
+        }
     }
 
     private static int[] patchStack(byte[] buf, Map<Integer, Integer> tbl, String cat,
@@ -419,7 +634,7 @@ final class ProgressSavePatcher {
         writeAtomic(progressFile, orig);
         return new Result(r.armorAdded, r.armorOwned, r.materialsAdded, r.materialsRaised,
                 r.zonaiAdded, r.zonaiRaised, r.keyAdded, r.keyRaised, r.rupeesSet,
-                r.shrinesOpened, r.rootsOpened, r.boolsSet,
+                r.shrinesOpened, r.rootsOpened, r.boolsSet, r.blueprintAdded,
                 r.partition, backupCreated);
     }
 
@@ -449,6 +664,7 @@ final class ProgressSavePatcher {
                 case "max_rupees": opts.maxRupees = true; break;
                 case "min_rupees": opts.minRupees = Math.max(opts.minRupees, Math.min(MAX_RUPEES, iv)); break;
                 case "map": opts.map = true; break;
+                case "speed_blueprint": opts.speedBlueprint = true; break;
                 default: break;
             }
         }
@@ -480,15 +696,26 @@ final class ProgressSavePatcher {
         writeAtomic(f, sb.toString().getBytes(StandardCharsets.UTF_8));
     }
 
+    static String applyPending(File filesDir, File saveRoot) throws IOException {
+        return applyPending(filesDir, saveRoot, null);
+    }
+
     /** Automatically applies any queued mod-menu save patches to the newest 1.4.3 progress.sav slot
      *  while the game is closed, then clears the queue so future in-game spending is never undone. */
-    static String applyPending(File filesDir, File saveRoot) throws IOException {
+    static String applyPending(File filesDir, File saveRoot, byte[] speedBlueprint) throws IOException {
         Options opts = readPending(filesDir);
         if (opts == null) return null;
+        if (opts.speedBlueprint && speedBlueprint != null) opts.blueprint = speedBlueprint;
+        if (opts.speedBlueprint && opts.blueprint == null && !opts.armor && !opts.materials
+                && !opts.zonai && !opts.vehicleKit && !opts.keyItems && !opts.maxRupees
+                && opts.minRupees <= 0 && !opts.map) {
+            return null;
+        }
         List<SlotInfo> slots = listSlots(saveRoot);
         if (slots.isEmpty()) return null;
         SlotInfo newest = slots.get(0);
         Result r = apply(newest.progressFile, opts);
+        if (r.blueprintAdded) clearDraftIcons(saveRoot);
         File f = pendingFile(filesDir);
         if (f != null && f.exists()) f.delete();
         return "Auto-patched " + newest.name + ": " + r.summary();

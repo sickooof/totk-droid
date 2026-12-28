@@ -444,6 +444,16 @@ public final class NativeModMenuBridge implements ModMenuBridge {
     }
 
     @Override
+    public ActionResult queueBlueprint(String blueprintKey) {
+        if (!"speed_blueprint".equals(blueprintKey)) {
+            return new ActionResult(false, false, "Unknown blueprint");
+        }
+        queuePendingSavePatch("speed_blueprint", 1);
+        return new ActionResult(true, false,
+                "Queued 11-Fan Speed Flyer (19 parts, 57 Zonaite)! Save & relaunch to add to Autobuild.");
+    }
+
+    @Override
     public ActionResult applyLocks(LocksState next) {
         locks.healthLock = next.healthLock;
         locks.noGloomDamage = next.noGloomDamage;
