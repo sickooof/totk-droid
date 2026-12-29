@@ -120,7 +120,7 @@ public interface ModMenuBridge {
         public boolean swimSpeed2x;
         public boolean highJump;
         public boolean fastGlide;
-        public boolean noFog = true;
+        public boolean noFog = false;
         public int moveSpeedMult = 1;
 
         public TweaksState copy() {
@@ -174,6 +174,12 @@ public interface ModMenuBridge {
     ActionResult applyLocks(LocksState locks);
 
     ActionResult applyTweaks(TweaksState tweaks);
+
+    default ActionResult applyNoFog(boolean enabled) {
+        TweaksState t = currentTweaks();
+        t.noFog = enabled;
+        return applyTweaks(t);
+    }
 
     LocksState currentLocks();
 

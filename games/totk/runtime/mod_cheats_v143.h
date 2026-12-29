@@ -360,10 +360,6 @@ static inline void mod_cheats_v143_install(Module *m) {
     }
 
     memset(m->base + data, 0, MC_FLAG_COUNT * 4u);
-    if (mask & (1u << MC_FLAG_NO_FOG)) {
-        uint32_t on = 1u;
-        memcpy(m->base + data + (uint64_t)MC_FLAG_NO_FOG * 4u, &on, 4u);
-    }
     atomic_store_explicit(&g_mc_installed_mask, mask, memory_order_release);
     atomic_store_explicit(&g_mc_flags, (uint32_t *)(void *)(m->base + data), memory_order_release);
     fprintf(stderr, "[modcheats] 1.4.3 live hooks installed: %u groups (mask=%#x, stub_used=%llu/%u bytes, no_fog=%u)\n",

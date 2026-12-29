@@ -55,6 +55,7 @@ final class TouchView extends View {
     private float editGrabDx, editGrabDy;
     private long lastMask = -1, lastFrame, animLast;
     private final int[] lastAx = {1, 1, 1, 1};
+    private final int[] axisBuf = new int[4];
     private float btnA = 0.4f, txtA = 1f;
     final TouchAim aim = new TouchAim();
     Runnable displayHook, aimHook, modHook;
@@ -807,11 +808,9 @@ final class TouchView extends View {
     }
 
     private void publish() {
-        long mask = macroMask; int[] ax = new int[4];
-        if (macroRx != 0 || macroRy != 0) {
-            ax[2] = macroRx;
-            ax[3] = macroRy;
-        }
+        long mask = macroMask;
+        int[] ax = axisBuf;
+        ax[0] = 0; ax[1] = 0; ax[2] = macroRx; ax[3] = macroRy;
         if (showButtons() && !editMode) {
             for (int i = 0; i < bs.length; i++) if (bs[i].bit >= 0 && pressed(i)) mask |= 1L << bs[i].bit;
             final long modChordMask = (1L << 8) | (1L << 5); // ZL/LT + R3

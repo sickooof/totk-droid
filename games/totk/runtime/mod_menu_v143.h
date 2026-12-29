@@ -81,7 +81,7 @@ static struct {
     int tweak_no_fog;
     int tweak_move_speed;
     int offsets_configured;
-} g_mod = {0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0};
+} g_mod = {0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 
 typedef struct {
     int active;
@@ -113,6 +113,10 @@ static struct {
 static pthread_mutex_t g_mod_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_mod_cv = PTHREAD_COND_INITIALIZER;
 static ModMenuReq g_mod_req;
+static _Atomic int g_mod_req_pending = 0;
+static _Atomic int g_mod_fast_glide = 0;
+static _Atomic int g_mod_tick_locks = 0;
+static _Atomic(uint32_t *) g_mc_synced = NULL;
 static _Atomic int g_gd_guard_state = -1;
 static _Atomic int g_bat_guard_state = -1;
 
@@ -914,10 +918,14 @@ static void mm_sync_glider_speed(int want) {
 }
 
 static void mm_update_pending_flag_locked(void) {
-    int any = g_mod_req.active || g_mod.lock_health || g_mod.lock_no_gloom ||
-              g_mod.lock_battery || g_mod.lock_unbreakable_weapons ||
-              g_mod.tweak_fast_glide;
-    mod_menu_set_pending(any);
+    int req = g_mod_req.active && !g_mod_req.done;
+    int tick_locks = g_mod.lock_health || g_mod.lock_no_gloom ||
+                     g_mod.lock_battery || g_mod.lock_unbreakable_weapons;
+    int glide = g_mod.tweak_fast_glide;
+    atomic_store_explicit(&g_mod_req_pending, req, memory_order_release);
+    atomic_store_explicit(&g_mod_tick_locks, tick_locks, memory_order_release);
+    atomic_store_explicit(&g_mod_fast_glide, glide, memory_order_release);
+    mod_menu_set_pending(req || tick_locks || glide);
 }
 
 static struct {
@@ -1145,6 +1153,19 @@ static void mod_menu_tick(uintptr_t main_base, uint64_t frame) {
         return;
     }
 
+    int fast_glide = atomic_load_explicit(&g_mod_fast_glide, memory_order_acquire);
+    int req_pending = atomic_load_explicit(&g_mod_req_pending, memory_order_acquire);
+    int tick_locks = atomic_load_explicit(&g_mod_tick_locks, memory_order_acquire);
+    uint32_t *mc_now = atomic_load_explicit(&g_mc_flags, memory_order_acquire);
+    int need_mc_sync = mc_now && atomic_load_explicit(&g_mc_synced, memory_order_acquire) != mc_now;
+    int do_lock_tick = tick_locks && ((frame % 10u) == 0u);
+
+    if (!req_pending && !need_mc_sync) {
+        /* MyNXCheats №19 gates 0x02D01D70 on holding A (button bit 0). Never leave it forced on during normal jumps. */
+        mm_sync_glider_speed(fast_glide && runtime_android_button_a_held());
+        if (!do_lock_tick) return;
+    }
+
     pthread_mutex_lock(&g_mod_mu);
     if (g_mod_req.active && !g_mod_req.done) {
         ModMenuReq req = g_mod_req;
@@ -1194,9 +1215,8 @@ static void mod_menu_tick(uintptr_t main_base, uint64_t frame) {
     int hp = g_mod.lock_health;
     int gloom = g_mod.lock_no_gloom;
     int dur = g_mod.lock_unbreakable_weapons;
-    int fast_glide = g_mod.tweak_fast_glide;
-    uint32_t *mc_now = atomic_load_explicit(&g_mc_flags, memory_order_acquire);
-    static _Atomic(uint32_t *) g_mc_synced = NULL;
+    fast_glide = g_mod.tweak_fast_glide;
+    mc_now = atomic_load_explicit(&g_mc_flags, memory_order_acquire);
     if (mc_now && atomic_load_explicit(&g_mc_synced, memory_order_relaxed) != mc_now) {
         mc_set_flag(MC_FLAG_HEALTH, (uint32_t)g_mod.lock_health);
         mc_set_flag(MC_FLAG_NO_GLOOM, (uint32_t)g_mod.lock_no_gloom);
@@ -1436,8 +1456,8 @@ static jstring JNICALL mod_menu_native_set_no_fog(JNIEnv *env, jclass cls, jbool
              "{\"ok\":%s,\"stubbed\":%s,\"message\":\"%s\"}",
              supported ? "true" : "false",
              supported ? "false" : "true",
-             supported ? (enabled ? "No Fog enabled live" : "No Fog disabled (default fog restored)")
-                       : "No Fog hook unavailable on this build");
+             supported ? (enabled ? "No Fog ON live (0x67FCC4; move/reload area for haze)" : "No Fog OFF (default fog restored)")
+                       : "No Fog hook did not match this build (0x67FCC4)");
     return (*env)->NewStringUTF(env, json);
 }
 

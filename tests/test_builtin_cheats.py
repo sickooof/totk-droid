@@ -39,11 +39,33 @@ class BuiltinCheatsTest(unittest.TestCase):
             "assets/builtin_cheats/1.4.3/map_locations.json",
             "assets/builtin_cheats/1.4.3/README.md",
             "assets/builtin_cheats/1.4.3/speed_vehicle.cai",
+            "assets/builtin_cheats/1.4.3/hoverbike.cai",
+            "assets/builtin_cheats/1.4.3/quad_flyer.cai",
         ):
             self.assertTrue(
                 any(pat.fullmatch(rel) for pat in audit_apk.ALLOWED),
                 f"{rel} should match audit_apk.ALLOWED",
             )
+
+    def test_flying_device_cai_blueprints_valid(self):
+        import math, struct
+        for fname, exp_cnt in (("hoverbike.cai", 3), ("quad_flyer.cai", 5), ("speed_vehicle.cai", 19)):
+            raw = (ASSETS_DIR / fname).read_bytes()
+            self.assertEqual(len(raw), 6712, fname)
+            self.assertEqual(raw[:8], b"CmbAct\x00\x00", fname)
+            self.assertEqual(raw[8], 2, fname)
+            self.assertEqual(raw[9], exp_cnt, fname)
+            self.assertEqual(raw[10], exp_cnt - 1, fname)
+            for i in range(exp_cnt):
+                off = 0x0C + i * 280
+                floats = struct.unpack_from("<38f", raw, off)
+                self.assertTrue(all(math.isfinite(x) for x in floats), f"{fname} actor {i}")
+                name = raw[off + 152:off + 280].split(b"\x00", 1)[0]
+                self.assertTrue(name and all(0x20 <= c <= 0x7E for c in name), f"{fname} actor {i} name")
+            for f in struct.unpack_from("<6f", raw, 0x1800):
+                self.assertTrue(math.isfinite(f), fname)
+            for f in struct.unpack_from("<6f", raw, 6688):
+                self.assertTrue(math.isfinite(f), fname)
 
     def test_map_locations_json_has_expected_counts_and_coords(self):
         data = json.loads((ASSETS_DIR / "map_locations.json").read_text(encoding="utf-8"))

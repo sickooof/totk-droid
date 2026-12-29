@@ -47,11 +47,15 @@ final class ProgressSavePatcher {
         int minRupees;
         boolean map;
         boolean speedBlueprint;
+        boolean hoverbikeBlueprint;
+        boolean quadFlyerBlueprint;
         byte[] blueprint;
+        List<byte[]> blueprints;
 
         boolean any() {
             return armor || materials || zonai || vehicleKit || keyItems || maxRupees || minRupees > 0
-                    || map || speedBlueprint || blueprint != null;
+                    || map || speedBlueprint || hoverbikeBlueprint || quadFlyerBlueprint
+                    || blueprint != null || (blueprints != null && !blueprints.isEmpty());
         }
     }
 
@@ -382,6 +386,11 @@ final class ProgressSavePatcher {
         if (opts.blueprint != null) {
             blueprintAdded = patchBlueprint(buf, opts.blueprint);
         }
+        if (opts.blueprints != null) {
+            for (byte[] bp : opts.blueprints) {
+                if (bp != null && patchBlueprint(buf, bp)) blueprintAdded = true;
+            }
+        }
 
         return new Result(armorAdded, armorOwned, matAdded, matRaised, zonaiAdded, zonaiRaised,
                 keyAdded, keyRaised, rupeesSet, shrinesOpened, rootsOpened, boolsSet, blueprintAdded,
@@ -665,6 +674,8 @@ final class ProgressSavePatcher {
                 case "min_rupees": opts.minRupees = Math.max(opts.minRupees, Math.min(MAX_RUPEES, iv)); break;
                 case "map": opts.map = true; break;
                 case "speed_blueprint": opts.speedBlueprint = true; break;
+                case "hoverbike_blueprint": opts.hoverbikeBlueprint = true; break;
+                case "quad_flyer_blueprint": opts.quadFlyerBlueprint = true; break;
                 default: break;
             }
         }
@@ -697,18 +708,27 @@ final class ProgressSavePatcher {
     }
 
     static String applyPending(File filesDir, File saveRoot) throws IOException {
-        return applyPending(filesDir, saveRoot, null);
+        return applyPending(filesDir, saveRoot, null, null, null);
+    }
+
+    static String applyPending(File filesDir, File saveRoot, byte[] speedBlueprint) throws IOException {
+        return applyPending(filesDir, saveRoot, speedBlueprint, null, null);
     }
 
     /** Automatically applies any queued mod-menu save patches to the newest 1.4.3 progress.sav slot
      *  while the game is closed, then clears the queue so future in-game spending is never undone. */
-    static String applyPending(File filesDir, File saveRoot, byte[] speedBlueprint) throws IOException {
+    static String applyPending(File filesDir, File saveRoot, byte[] speedBlueprint,
+                               byte[] hoverbikeBlueprint, byte[] quadFlyerBlueprint) throws IOException {
         Options opts = readPending(filesDir);
         if (opts == null) return null;
-        if (opts.speedBlueprint && speedBlueprint != null) opts.blueprint = speedBlueprint;
-        if (opts.speedBlueprint && opts.blueprint == null && !opts.armor && !opts.materials
-                && !opts.zonai && !opts.vehicleKit && !opts.keyItems && !opts.maxRupees
-                && opts.minRupees <= 0 && !opts.map) {
+        List<byte[]> bps = new ArrayList<>();
+        if (opts.hoverbikeBlueprint && hoverbikeBlueprint != null) bps.add(hoverbikeBlueprint);
+        if (opts.quadFlyerBlueprint && quadFlyerBlueprint != null) bps.add(quadFlyerBlueprint);
+        if (opts.speedBlueprint && speedBlueprint != null) bps.add(speedBlueprint);
+        if (!bps.isEmpty()) opts.blueprints = bps;
+        boolean hasNonBlueprint = opts.armor || opts.materials || opts.zonai || opts.vehicleKit
+                || opts.keyItems || opts.maxRupees || opts.minRupees > 0 || opts.map;
+        if (bps.isEmpty() && !hasNonBlueprint) {
             return null;
         }
         List<SlotInfo> slots = listSlots(saveRoot);

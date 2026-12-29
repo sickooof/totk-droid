@@ -1,10 +1,7 @@
 package com.aure.totk.modmenu;
 
 import android.app.Activity;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
@@ -12,7 +9,6 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
@@ -24,13 +20,11 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.ByteArrayOutputStream;
@@ -1194,13 +1188,13 @@ public final class ModMenuOverlay {
         playerRows.add(r9); body.addView(r9);
 
         View r10 = makeToggleRow(
-                "No Fog (Default On)",
-                "Removes surface/distance haze (0x67FCC4); Depths cavern mist is separate.",
+                "No Fog (Distance Haze)",
+                "Defaults off. Toggles 0x67FCC4 haze multiplier; Depths cavern mist is separate.",
                 tweaks.noFog,
                 bridge.isHookVerified("no_fog"),
                 checked -> {
                     tweaks.noFog = checked;
-                    runBridgeAction(() -> bridge.applyTweaks(tweaks));
+                    runBridgeAction(() -> bridge.applyNoFog(checked));
                 });
         playerRows.add(r10); body.addView(r10);
 
@@ -1248,9 +1242,30 @@ public final class ModMenuOverlay {
                 () -> bridge.grantPack("autobuild"));
         playerRows.add(pAutobuild); body.addView(pAutobuild);
 
+        View pFlyPack = makeActionRow(
+                "Add All Flying Devices to Autobuild",
+                "Queues Hoverbike (9Z), Quad-Fan Flyer (15Z) & 11-Fan Speed Flyer (57Z) into free Autobuild slots on next launch.",
+                "Add All",
+                () -> bridge.queueBlueprint("flying_pack"));
+        playerRows.add(pFlyPack); body.addView(pFlyPack);
+
+        View pHover = makeActionRow(
+                "Hoverbike Blueprint (9 Zonaite)",
+                "Classic 2-Fan + Steering Stick flyer pitched 45° — lowest battery drain, agile everywhere.",
+                "Queue",
+                () -> bridge.queueBlueprint("hoverbike_blueprint"));
+        playerRows.add(pHover); body.addView(pHover);
+
+        View pQuad = makeActionRow(
+                "Quad-Fan Flyer Blueprint (15 Zonaite)",
+                "Stable 4-Fan + Steering Stick lifter pitched 60° — smooth takeoff & easy handling.",
+                "Queue",
+                () -> bridge.queueBlueprint("quad_flyer_blueprint"));
+        playerRows.add(pQuad); body.addView(pQuad);
+
         View pBlueprint = makeActionRow(
-                "Import 11-Fan Speed Flyer Blueprint",
-                "Adds the HyruleWorks 19-part Shrine Rail + 11-Fan flyer (57 Zonaite) to your Autobuild history on next launch.",
+                "11-Fan Speed Flyer Blueprint (57 Zonaite)",
+                "Adds the HyruleWorks 19-part Shrine Rail + 11-Fan speed flyer to Autobuild on next launch.",
                 "Queue",
                 () -> bridge.queueBlueprint("speed_blueprint"));
         playerRows.add(pBlueprint); body.addView(pBlueprint);

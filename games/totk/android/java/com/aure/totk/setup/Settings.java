@@ -306,10 +306,17 @@ final class Settings {
             if ("on".equals(get("gpu_feed"))) {
                 line(out, "TOTK_VK_SPLIT_PASS_DRAWS=512");
                 line(out, "TOTK_ADPF_GPU=1");
+                line(out, "TOTK_ADPF_CPU_SPLIT=1");
             }
         }
         if (!get("render_res").equals("game")) line(out, "TOTK_RENDER_RES=" + get("render_res"));
         if (!latencyLocked()) line(out, "TOTK_ACQUIRE_SLACK=" + Arrays.asList("responsive", "balanced", "smoothest").indexOf(get("latency")));
+        line(out, "TOTK_THERMAL_STEP=1");
+        line(out, "TOTK_VK_TEX_MEMO=1");
+        if (!"on".equals(get("low_memory"))) {
+            line(out, "TOTK_VK_DESC_STOCK=1");
+            line(out, "TOTK_VK_DESC_STOCK_MAX_SETS=16384");
+        }
         String upscaler = get("upscaler");
         line(out, "TOTK_POST_SCALE=" + upscaler);
         if (upscaler.equals("fsr")) line(out, "TOTK_POST_SHARPNESS=" + decimal(number("sharpness_fsr"), 2));

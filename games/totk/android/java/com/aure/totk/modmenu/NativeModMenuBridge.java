@@ -62,7 +62,7 @@ public final class NativeModMenuBridge implements ModMenuBridge {
         tweaks.swimSpeed2x = prefs.getBoolean("tweak_swim2x", false);
         tweaks.highJump = prefs.getBoolean("tweak_high_jump", false);
         tweaks.fastGlide = prefs.getBoolean("tweak_fast_glide", false);
-        tweaks.noFog = prefs.getBoolean("tweak_no_fog", true);
+        tweaks.noFog = prefs.getBoolean("tweak_no_fog_v2", false);
         int defaultSpeed = tweaks.swimSpeed2x ? 2 : 1;
         tweaks.moveSpeedMult = prefs.getInt("tweak_move_speed", defaultSpeed);
         if (tweaks.moveSpeedMult != 1 && tweaks.moveSpeedMult != 2 && tweaks.moveSpeedMult != 3) {
@@ -83,7 +83,7 @@ public final class NativeModMenuBridge implements ModMenuBridge {
                 .putInt("tweak_move_speed", tweaks.moveSpeedMult)
                 .putBoolean("tweak_high_jump", tweaks.highJump)
                 .putBoolean("tweak_fast_glide", tweaks.fastGlide)
-                .putBoolean("tweak_no_fog", tweaks.noFog)
+                .putBoolean("tweak_no_fog_v2", tweaks.noFog)
                 .apply();
     }
 
@@ -445,12 +445,28 @@ public final class NativeModMenuBridge implements ModMenuBridge {
 
     @Override
     public ActionResult queueBlueprint(String blueprintKey) {
-        if (!"speed_blueprint".equals(blueprintKey)) {
-            return new ActionResult(false, false, "Unknown blueprint");
+        switch (blueprintKey) {
+            case "hoverbike_blueprint":
+                queuePendingSavePatch("hoverbike_blueprint", 1);
+                return new ActionResult(true, false,
+                        "Queued Hoverbike (2x Fan + Stick, 9 Zonaite)! Save & relaunch to add to Autobuild.");
+            case "quad_flyer_blueprint":
+                queuePendingSavePatch("quad_flyer_blueprint", 1);
+                return new ActionResult(true, false,
+                        "Queued Quad-Fan Flyer (4x Fan + Stick, 15 Zonaite)! Save & relaunch to add to Autobuild.");
+            case "speed_blueprint":
+                queuePendingSavePatch("speed_blueprint", 1);
+                return new ActionResult(true, false,
+                        "Queued 11-Fan Speed Flyer (19 parts, 57 Zonaite)! Save & relaunch to add to Autobuild.");
+            case "flying_pack":
+                queuePendingSavePatch("hoverbike_blueprint", 1);
+                queuePendingSavePatch("quad_flyer_blueprint", 1);
+                queuePendingSavePatch("speed_blueprint", 1);
+                return new ActionResult(true, false,
+                        "Queued all 3 flying devices (Hoverbike, Quad-Fan, 11-Fan)! Save & relaunch to add to Autobuild.");
+            default:
+                return new ActionResult(false, false, "Unknown blueprint");
         }
-        queuePendingSavePatch("speed_blueprint", 1);
-        return new ActionResult(true, false,
-                "Queued 11-Fan Speed Flyer (19 parts, 57 Zonaite)! Save & relaunch to add to Autobuild.");
     }
 
     @Override
@@ -544,6 +560,25 @@ public final class NativeModMenuBridge implements ModMenuBridge {
             return new ActionResult(ok, stubbed, msg);
         } catch (Throwable t) {
             return new ActionResult(false, true, "Tweak hook unavailable");
+        }
+    }
+
+    @Override
+    public ActionResult applyNoFog(boolean enabled) {
+        tweaks.noFog = enabled;
+        saveState();
+        if (!ModMenuNative.isLoaded()) {
+            return new ActionResult(false, true, "Saved No Fog state (runtime offline)");
+        }
+        try {
+            String rawFog = ModMenuNative.nativeSetNoFog(tweaks.noFog);
+            JSONObject fogObj = new JSONObject(rawFog == null ? "{}" : rawFog);
+            boolean ok = fogObj.optBoolean("ok", false);
+            boolean stubbed = fogObj.optBoolean("stubbed", !ok);
+            String msg = fogObj.optString("message", ok ? "No Fog updated" : "No Fog hook unavailable");
+            return new ActionResult(ok, stubbed, msg);
+        } catch (Throwable t) {
+            return new ActionResult(false, true, "No Fog hook unavailable");
         }
     }
 

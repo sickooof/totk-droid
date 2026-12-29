@@ -38,8 +38,7 @@ SETUP_PROCESS = ':setup'
 PERMISSIONS = ('android.permission.FOREGROUND_SERVICE', 'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
                'android.permission.POST_NOTIFICATIONS', 'android.permission.WAKE_LOCK',
                'android.permission.MANAGE_EXTERNAL_STORAGE', 'android.permission.VIBRATE',
-               'android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE',
-               'android.permission.REQUEST_INSTALL_PACKAGES')
+               'android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE')
 
 # android.R.attr resource ids of the manifest attributes used here (checked against aapt2 link with android.jar)
 ATTR = {
@@ -110,7 +109,7 @@ def manifest_tree(package, label, version_code, version_name, min_sdk, target_sd
                          (A, 'allowBackup', 'bool', False), (A, 'hasFragileUserData', 'bool', True),
                          # Only the private, root-written update-source.txt override can use HTTP; production update
                          # URLs and every redirect are checked in Java before opening a connection.
-                         (A, 'usesCleartextTraffic', 'bool', True)]
+                         (A, 'usesCleartextTraffic', 'bool', False)]
                          + ([(A, 'dataExtractionRules', 'ref', backup['data_extraction_rules']),
                              (A, 'fullBackupContent', 'ref', backup['backup_rules'])] if backup else [])
                          + ([(A, 'icon', 'ref', icon)] if icon is not None else [])

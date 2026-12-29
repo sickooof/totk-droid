@@ -877,6 +877,13 @@ public final class SetupActivity extends Activity implements SetupService.Listen
      * anyway (which keeps whatever settings.env the last successful write left, or none = shipping defaults). A missing
      * or empty shader seed is refused first: the game would only show a black screen (the runtime logs "shader seed
      * error"), so Home says so and offers Build shaders instead. */
+    private byte[] loadAssetBytes(String path) {
+        try (java.io.InputStream in = getAssets().open(path)) {
+            return in.readAllBytes();
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
     private void launchGame() { launchGame(false); }
     private void launchGame(boolean anyway) {
         // A live session owns its launch plan. Returning to it must never prepare or publish another one.
@@ -933,11 +940,12 @@ public final class SetupActivity extends Activity implements SetupService.Listen
                 String autoPatchNotice = null;
                 try {
                     gate.check();
-                    byte[] speedCai = null;
-                    try (java.io.InputStream in = getAssets().open("builtin_cheats/1.4.3/speed_vehicle.cai")) {
-                        speedCai = in.readAllBytes();
-                    } catch (IOException ignored) { }
-                    autoPatchNotice = ProgressSavePatcher.applyPending(getFilesDir(), SaveManager.existingRoot(getFilesDir()), speedCai);
+                    byte[] speedCai = loadAssetBytes("builtin_cheats/1.4.3/speed_vehicle.cai");
+                    byte[] hoverCai = loadAssetBytes("builtin_cheats/1.4.3/hoverbike.cai");
+                    byte[] quadCai = loadAssetBytes("builtin_cheats/1.4.3/quad_flyer.cai");
+                    autoPatchNotice = ProgressSavePatcher.applyPending(
+                            getFilesDir(), SaveManager.existingRoot(getFilesDir()),
+                            speedCai, hoverCai, quadCai);
                 } catch (IOException | RuntimeException patchErr) {
                     android.util.Log.w("TotkSavePatch", "Auto-patch skipped: " + patchErr.getMessage());
                 }
